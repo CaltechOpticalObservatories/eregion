@@ -65,6 +65,7 @@ docs = [
 ]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 addopts = "-m 'not slow and not viz'"
 markers = [
     "slow: large-data/performance tests, excluded by default (run with -m slow)",

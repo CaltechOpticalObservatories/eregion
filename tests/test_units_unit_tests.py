@@ -29,7 +29,7 @@ def test_simple_conversion():
     outcol = _quantity_column_to_fits_column("voltages", VQs)
 
     assert outcol.unit == "V"
-    assert outcol.format == "E"
+    assert outcol.format == "D"
 
 
 def test_conversion_with_uncertainties():

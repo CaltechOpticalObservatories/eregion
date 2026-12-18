@@ -73,7 +73,7 @@ flows:
             trim_start: 6
         run:
           inputs:
-            images: ptc_flow.creator.data
+            images: ptc_flow.creator.data('type == "flat"')
         depends_on: [ptc_flow.creator]
 
       - name: badpixel_masking
