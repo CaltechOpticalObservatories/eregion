@@ -10,6 +10,8 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import matplotlib
+matplotlib.use("Agg")  # these tests only save figures; never open a window
 import matplotlib.pyplot as plt
 import pytest
 
@@ -29,15 +31,16 @@ def _make_ptc_result(outputs, gains, read_noise, n_points=15):
     for output, gain, noise in zip(outputs, gains, read_noise):
         shot_noise_variance = mean / gain
         true_variance = shot_noise_variance + noise ** 2
-        # std_diff is halved in quadrature by the task (see PTC.make_ptc_table),
-        # so undo that here to land back on true_variance.
+        # std_diff is the std of the difference of a flat pair, so it carries the noise
+        # of both frames: sqrt(2 * true_variance). PTC.make_ptc_table divides that by
+        # sqrt(2) and stores the result as 'std', which is what PTCCurvePlotter squares.
         std_diff = np.sqrt(true_variance * 2) * rng.normal(1.0, 0.02, n_points)
         rows.append(pd.DataFrame({
             "det_id": "TEST_DET",
             "output": output,
             "exptime": np.linspace(0.1, 100, n_points),
             "mean": mean,
-            "std_diff": std_diff / np.sqrt(2),
+            "std": std_diff / np.sqrt(2),
         }))
 
     ptc_table = pd.concat(rows, ignore_index=True)

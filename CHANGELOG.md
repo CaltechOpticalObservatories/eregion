@@ -61,6 +61,13 @@
   mask key.
 
 ### Fixed
+- `tests/test_ptc_visualization.py` built its synthetic table with a `std_diff` column, which `PTC.make_ptc_table`
+  stopped producing before the test was written; `PTCCurvePlotter` reads `std`, so both tests failed with
+  `KeyError: 'std'` from the day they landed. The `viz` mark being deselected by default hid it.
+- `tests/test_entropy_performance.py` asserted only `np.isfinite(h)` and `delta > 0`, which hold for any finite
+  value, and allowed 60 s / 90 s for work that takes 4-5 s. It now pins the closed-form Gaussian entropy
+  `h = log2(sigma * sqrt(2 * pi * e))` and bin width `2**h * N**(-1/M)` to 1%, with 15 s / 20 s budgets. Dropping
+  the Euler-Mascheroni term from the estimator now fails all three tests; before, it failed none.
 - `DetImage.to_netcdf` accepts `pathlib.Path` and appends `.nc` instead of replacing the part of the name after
   the last dot; `ImageBundle.save` works again.
 - `FocalPlaneImage` keeps detector masks that changed after the detector was added.

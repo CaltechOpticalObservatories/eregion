@@ -7,6 +7,8 @@ Output PNGs are written to tests/output/
 from pathlib import Path
 
 import numpy as np
+import matplotlib
+matplotlib.use("Agg")  # these tests only save figures; never open a window
 import matplotlib.pyplot as plt
 import pytest
 
