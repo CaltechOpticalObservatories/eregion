@@ -15,6 +15,17 @@
 - `core`: `arithmetic`, `propagate_std`, `as_masked_array`, `reduce_array`, `check_mask_aware`.
 - `utils`: `to_slicer` and `to_label_slicer` (pure; they replace `decrease_slicer_stop_index`, which changed its
   argument in place).
+- `tests/synthetic/`: a file-backed synthetic harness, the on-disk complement to
+  `tests/image_helpers.py`. `detector.py` builds detector configs (two channel, `parallel_axis: 'x'`, four readout
+  corners, decoupled `ext_slice`/`data_slice`, focal-plane tiles); `frames.py` writes a `y*1000+x` coordinate
+  fingerprint, one constant per region, or realistic noise; `build.py` writes config and FITS and loads them back;
+  `regions.py` checks a region partition and readout order; `pipeline.py` runs the PTC chain and the statistics
+  drawn from it; `api_snapshot.py` snapshots and diffs the public surface.
+- Tests: `test_geometry_slicing.py` (regions partition, `parallel_axis: 'x'`, readout order, `set_var(region=)`
+  round trip, `ext_slice`/`data_slice` decoupling, mask x region), `test_focalplane_assembly.py` (tile placement,
+  flips and rotation), `test_invariants.py` (gain, read noise, PTC linearity, overscan subtraction, master bias
+  averaging, shape conservation, arithmetic and reduction identities) and `test_api_surface.py` against
+  `tests/baseline/eregion_api.json`.
 
 ### Changed
 - **One Dataset per image.** A `DetImage` keeps its data, masks and labels in one `xr.Dataset` (`img.dataset`), named
