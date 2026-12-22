@@ -93,11 +93,18 @@ Two existing classes already point towards the new design:
 12. **Keys on the pandas side.** DataFrames are indexed by a `MultiIndex` built from the key,
     one level per key field. When exporting to FITS tables, the index levels are split into
     separate columns.
+13. **Keys on the xarray side.** A `DataArrayVar` variable or `DataTreeVar` node name is only a
+    readable label; the actual key is stored in the variable's or node's `attrs`, so it can always
+    be retrieved.
+    - `DataArrayVar`: the key values joined with `|`, e.g. `A|1|30.0`. (`.` is unsuitable because
+      values may be floats, and `_` and `\` were also considered and rejected.)
+    - `DataTreeVar`: one tree level per key field, e.g. `/A/1/30.0`.
+    - Repeated keys are an error for these two markers. They stay allowed for column markers.
 
 ### 2.5 Migration
 
-13. **Tasks are migrated manually, one by one,** so the old and new classes coexist for a while.
-14. **The new classes live in a separate module that is clearly experimental**, with a note in
+14. **Tasks are migrated manually, one by one,** so the old and new classes coexist for a while.
+15. **The new classes live in a separate module that is clearly experimental**, with a note in
     its docstring and in the docs, and a warning emitted once on import. The old `TaskResult`
     stays untouched until the last task has moved over. Two renames over the course of the
     migration (out of the experimental module, and the old name's deprecation) are acceptable.
@@ -193,6 +200,18 @@ keeps the key `MultiIndex` for this target alongside the bundle, aligned with it
   editing results whose data now belongs to a frozen aggregate.
 - `DataArrayVar` targets are assembled with `xr.merge(..., join="exact")`, so results whose
   dimension sizes or coordinates differ raise an error instead of being padded with NaN.
+- `DataArrayVar` and `DataTreeVar` targets also get a key `MultiIndex` mapping each key to its
+  variable or node name, so selecting by key never parses a name.
+- Key material in `attrs`: one attribute per key field (e.g. `key.det_id = "A"`,
+  `key.output = 1`) plus `key_fields = ["det_id", "output", ...]` for their order. Storing each
+  field separately keeps its type (an `int` comes back as an `int`); the key type is rebuilt from
+  `key_fields` with the key helper.
+- Errors raised at freeze for these two markers: a key value containing `/` (reserved in
+  netCDF-4 and `DataTree`); two keys rendering to the same name (values may contain `|`, and
+  truncated floats may coincide); a repeated key; `None` or `bool` key values, which netCDF
+  attributes cannot hold, until an encoding is needed.
+- Names are rendered by one small function (`str()` of each value), so the format can change
+  later without affecting anything that selects by key.
 - Joining two aggregates (lazy batches) builds a new one with each marker's `concat`.
 - `params`, `upstream` and `timestamp` belong to the aggregate (once per flow node), not to each
   `TaskResult`.
@@ -255,13 +274,7 @@ keeps the key `MultiIndex` for this target alongside the bundle, aligned with it
 
 ## 4. Open questions
 
-1. **xarray naming.** How a key names a `DataArrayVar` variable or a `DataTreeVar` node is not
-   decided. Proposal: render the key as a string (`det_id=A,output=1` or `A/1`) and store the
-   key fields in the variable's `attrs`, so the key can be rebuilt without parsing the name.
-2. **Repeated keys on the xarray side.** Variable and node names must be unique. Options:
-   numbered suffixes, an error for `DataArrayVar` / `DataTreeVar` fields only, or requiring such
-   classes to have keys that tell repeats apart (for example by including the filename).
-3. **Lists and dicts whose content varies.** No real case has been found that does not fit the
+1. **Lists and dicts whose content varies.** No real case has been found that does not fit the
    markers above. An `ObjectColumn` (an unchecked object column) could be added if one appears;
    a bag of settings shared by all results belongs in the aggregate's `params`.
 
@@ -279,7 +292,7 @@ not change until step 9.
    `MultiIndex`; joining aggregates.
 5. `from_dict()`.
 6. `ImageVar`.
-7. `DataArrayVar` and `DataTreeVar`, once the xarray naming questions are settled.
+7. `DataArrayVar` and `DataTreeVar`, with key names and key `attrs`.
 8. Opt-in `key_from`.
 9. Flow runner support for the new classes, kept to a minimal diff.
 10. `ImageCreator` attaches a key to each image.
