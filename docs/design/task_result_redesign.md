@@ -59,8 +59,12 @@ Two existing classes already point towards the new design:
 
 ### 2.3 Fields and how they combine
 
-6. **Field markers decide how results combine.** Fields carry custom annotations
-   (`typing.Annotated` markers). All of these are needed from the start:
+6. **Field markers decide how results combine.** A marker is attached to a field in either of
+   two ways, which give the same result: a field function on the right of `=`, like
+   `dataclasses.field()` (`mean: float = column(target="ptc")`), or a `typing.Annotated`
+   annotation (`mean: Annotated[float, Column(target="ptc")]`). `Annotated` alone was found
+   clunky, hence the field functions; both are supported. All of these markers are needed from
+   the start:
 
    | Marker | Field holds | In the `AggregateTaskResult` |
    |---|---|---|
@@ -114,29 +118,54 @@ These points follow from the decisions but have not been explicitly agreed.
 
 ### 3.1 A `TaskResult` class
 
+With field functions:
+
 ```python
-from typing import Annotated
-from eregion.experimental.results import TaskResult, task_result, Column, ArrayColumn, DataArrayVar
+from eregion.experimental.results import TaskResult, task_result, column, array_column, data_array_var
 
 @task_result                     # wraps attrs.define(kw_only=True)
 class PTCRow(TaskResult):
-    mean:  Annotated[float, Column(target="ptc", column_name="signal", unit="DN")]
-    var:   Annotated[float, Column(target="ptc")]                    # column "var"
-    resid: Annotated[np.ndarray, ArrayColumn(target="ptc", column_name="residuals")]
-    diff:  Annotated[xr.DataArray, DataArrayVar(dims=("y", "x"))]    # target "diff"
+    mean:  float        = column(target="ptc", column_name="signal", unit="DN")
+    var:   float        = column(target="ptc")                       # column "var"
+    resid: np.ndarray   = array_column(target="ptc", column_name="residuals")
+    diff:  xr.DataArray = data_array_var(dims=("y", "x"))            # target "diff"
     exptime: float                                                   # no marker: Column, default table
 
 PTCRow(key=img.key, mean=..., var=..., resid=..., diff=..., exptime=30.0)
 PTCRow.from_dict(record, key_fields=("det_id", "output"))
 ```
 
+The same fields with `Annotated`:
+
+```python
+from typing import Annotated
+from eregion.experimental.results import Column, ArrayColumn, DataArrayVar
+
+    mean:  Annotated[float, Column(target="ptc", column_name="signal", unit="DN")]
+    resid: Annotated[np.ndarray, ArrayColumn(target="ptc", column_name="residuals")]
+    diff:  Annotated[xr.DataArray, DataArrayVar(dims=("y", "x"))]
+    exptime: Annotated[float, Column(unit="s")] = 0.0                # default after '='
+```
+
 - The `@task_result` decorator is explicit rather than applied automatically by the base
   class, so that readers, IDEs and type checkers all see an attrs class.
+- Both styles produce the same marker object: each field function (`column()`,
+  `array_column()`, ...) is a thin wrapper that builds the marker (`Column`, `ArrayColumn`, ...)
+  and returns an `attrs.field` holding it in its `metadata`, with any `default=` / `factory=`.
+  Everything after the decorator has found a field's marker is shared.
+- The decorator declares the field functions as field specifiers (PEP 681,
+  `dataclass_transform(field_specifiers=...)`), so type checkers and IDEs understand the
+  generated `__init__`.
+- A field's marker is looked up in this order: a field function; an `Annotated` marker; the
+  class's `type_rules`; `Column` for scalar types; otherwise the unknown-type error. A field that
+  uses both a field function and an `Annotated` marker is an error when the class is defined,
+  even if the two agree.
 - Scalar types that get the default `Column`: `int`, `float`, `str`, `bool`, pint quantities,
   uncertainties values, and their `| None` forms. Lists or tuples of numbers belong in an
   `ArrayColumn` and are converted to an ndarray when the result is created.
-- In modules that use `from __future__ import annotations`, annotations are stored as strings;
-  the decorator reads them with `typing.get_type_hints(cls, include_extras=True)`.
+- For `Annotated` markers in modules that use `from __future__ import annotations`, annotations
+  are stored as strings; the decorator reads them with
+  `typing.get_type_hints(cls, include_extras=True)`. Field functions need no such step.
 
 ### 3.2 Markers are combination rules
 
