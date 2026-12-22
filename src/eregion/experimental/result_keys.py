@@ -12,6 +12,16 @@ from functools import cache
 from typing import Any
 
 
+def is_named_tuple(value: Any) -> bool:
+    """
+    Whether a value is a NamedTuple instance, such as a key: a tuple that carries its field names.
+    :param value: Any
+        The value to check.
+    :return: bool
+    """
+    return isinstance(value, tuple) and hasattr(value, "_fields")
+
+
 @cache
 def key_type(fields: tuple[str, ...]) -> type[tuple]:
     """

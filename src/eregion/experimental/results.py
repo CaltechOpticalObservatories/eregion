@@ -10,10 +10,11 @@ from typing import Any, dataclass_transform
 
 import attrs
 
+from .result_keys import is_named_tuple
+
 
 def _check_key(instance: Any, attribute: attrs.Attribute, value: Any) -> None:
-    # A key is a NamedTuple (see result_keys), i.e. a tuple that carries its field names
-    if not (isinstance(value, tuple) and hasattr(value, "_fields")):
+    if not is_named_tuple(value):
         raise TypeError(f"'{attribute.name}' must be a NamedTuple key (see "
                         f"eregion.experimental.result_keys), got {type(value).__name__}: {value!r}")
 

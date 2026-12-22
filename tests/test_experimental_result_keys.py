@@ -1,11 +1,13 @@
+import collections
 import copy
 import importlib
 import pickle
+from typing import NamedTuple
 
 import pytest
 
 import eregion.experimental
-from eregion.experimental.result_keys import extend_key, key_type, make_key
+from eregion.experimental.result_keys import extend_key, is_named_tuple, key_type, make_key
 
 
 def test_importing_experimental_package_warns():
@@ -13,6 +15,24 @@ def test_importing_experimental_package_warns():
         module = importlib.reload(eregion.experimental)
     # Reloading defines ExperimentalWarning afresh, so compare against the reloaded class
     assert any(warning.category is module.ExperimentalWarning for warning in record)
+
+
+class Point(NamedTuple):
+    x: float
+    y: float
+
+
+LegacyPoint = collections.namedtuple("LegacyPoint", ["x", "y"])
+
+
+@pytest.mark.parametrize("value", [make_key({"det_id": "A"}), Point(1.0, 2.0), LegacyPoint(1.0, 2.0)])
+def test_is_named_tuple_accepts_named_tuples(value):
+    assert is_named_tuple(value)
+
+
+@pytest.mark.parametrize("value", [("A", 1), {"det_id": "A"}, "A", None, Point])
+def test_is_named_tuple_rejects_other_values(value):
+    assert not is_named_tuple(value)
 
 
 def test_key_type_is_the_same_for_the_same_fields():
