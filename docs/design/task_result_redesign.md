@@ -187,8 +187,9 @@ class Marker(Protocol):
   type (`type_rules = {MyThing: MyThingRule()}`), or a field may carry a custom marker directly.
   The unknown-type error is raised only when neither applies.
 - Markers also carry unit and description, which end up in the DataFrame or Dataset for the
-  container module to write. The decorator turns them into attrs validators: type, declared
-  dims, units.
+  container module to write. Each marker's `validate()` checks a field's value when a result is
+  created: its type and, for array markers, declared dims. Units are only recorded for now, not
+  checked (see open question 3).
 - Target defaults: column markers go to one default DataFrame; `DataArrayVar`, `DataTreeVar` and
   `ImageVar` default to one target per field, named after the field.
 - Name checks when the class is defined: each (target, column) pair is unique, and a DataFrame
@@ -311,6 +312,10 @@ keeps the key `MultiIndex` for this target alongside the bundle, aligned with it
    in fields one at a time. A convenience builder or context manager that collects values and
    creates the result at the end could be added later, if building results turns out to be
    awkward in practice.
+3. **Checking units.** A facility for checking that a field's value has the units its marker
+   declares is needed, but it must not depend on pint alone: many tasks may want to use
+   `astropy.units`. A more general facility is needed later, one that translates units and
+   dimensions between libraries. Until then markers record their `unit` without checking it.
 
 ## 5. Implementation steps
 
