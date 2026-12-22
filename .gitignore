@@ -1,4 +1,7 @@
 *~
+# Emacs autosave and lock files (a leading '#' would start a comment, hence the escape)
+\#*#
+.#*
 .DS_Store
 .ipynb_checkpoints
 *.

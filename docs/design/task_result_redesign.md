@@ -1,0 +1,341 @@
+---
+orphan: true
+---
+
+# TaskResult redesign
+
+Status: design discussion, nothing implemented yet. This page records what has been
+decided so far, what is only proposed, and what is still open. Tasks are migrated to the
+new design by hand, one at a time, so every step below is meant to be small enough to
+review line by line.
+
+## 1. Where we are now
+
+`TaskResult` (`src/eregion/datamodels/results.py`) is a Pydantic model that also implements
+the `Mapping` protocol. One instance holds the whole output of a task run: a full
+`ImageBundle`, a whole PTC table, and so on. Execution metadata (`params`, `upstream`,
+`timestamp`) sits on the same object, outside the mapping view.
+
+Lazy tasks and lazy flows merge batches with `TaskResult.combine()`, which merges each
+field according to its runtime type: bundles and lists are concatenated, DataFrames and
+arrays stacked, dicts merged, and anything else turned into a list. Saving is written by hand
+in each result subclass.
+
+Two existing classes already point towards the new design:
+
+- `AtomicNoiseResult` / `NoiseResult` (`tasks/noise.py`) build one DataFrame from a list of
+  small per-region results.
+- `CCDPTCFitResultCollection` (`tasks/ptc_fitting.py`) stores results in a dict keyed by a
+  NamedTuple, and `as_dataframe()` splits the key into columns.
+
+## 2. Decisions
+
+### 2.1 Classes and names
+
+1. **No Pydantic.** Results keep dataclass-like behaviour (typed fields, defaults,
+   descriptions) without full Pydantic models. Use **attrs**. Validation on construction is
+   wanted in some cases and is done with attrs validators. **cattrs is not needed.**
+2. **Three classes**, named for users who are astronomers rather than software engineers (no
+   "atomic" terminology):
+   - **`TaskResult`**: one result, such as a single row of a PTC table or a single image
+     subtraction, rather than a whole task run. Frozen (immutable once created), for now: the
+     aggregate shares arrays with the results it was built from, so they must not change
+     afterwards. A task therefore computes every value before creating the result.
+   - **`TaskResultCollector`**: mutable; gathers `TaskResult`s as a task or batch produces them.
+   - **`AggregateTaskResult`**: frozen; built from a collector, holding the combined DataFrames,
+     Datasets and image bundles. This is what flows pass on and what gets saved.
+
+3. **One `TaskResult` class per task**, for now. A task that would produce two kinds of result
+   with different keys is split into two tasks. This was chosen for simplicity, knowing it is
+   hard to take back; the public interface should avoid assuming it where that costs nothing.
+
+### 2.2 Keys
+
+4. **Every `TaskResult` carries a key**, a NamedTuple whose type is not defined in advance. The
+   key separates datasets by any suitable set of fields.
+   - Keys are mostly created by the image creation task and passed down the flow.
+   - Building a key dynamically from a result's own fields is wanted for some cases, but must
+     be opt-in.
+5. **Repeated keys are allowed.** Example: statistics on individual flat frames of a large
+   superflat run, where the only difference between results is the source file.
+
+### 2.3 Fields and how they combine
+
+6. **Field markers decide how results combine.** A marker is attached to a field in either of
+   two ways, which give the same result: a field function on the right of `=`, like
+   `dataclasses.field()` (`mean: float = column(target="ptc")`), or a `typing.Annotated`
+   annotation (`mean: Annotated[float, Column(target="ptc")]`). `Annotated` alone was found
+   clunky, hence the field functions; both are supported. All of these markers are needed from
+   the start:
+
+   | Marker | Field holds | In the `AggregateTaskResult` |
+   |---|---|---|
+   | `Column` | a scalar | a DataFrame column, one row per result |
+   | `ArrayColumn` | an array, length may vary between results | a DataFrame column with one array per cell |
+   | `DataArrayVar` | an array, same dims in every result | one named `DataArray` per result in an `xr.Dataset`, named by its key (e.g. master bias per detector output) |
+   | `DataTreeVar` | an array that may be ragged, with its own coordinates | one node per result in an `xr.DataTree`, named by its key |
+   | `ImageVar` | an image | the images gathered into an image bundle |
+
+   Most ragged data, such as histograms with different bin counts, is expected to use
+   `ArrayColumn`.
+7. **Several fields can share one DataFrame.** Column markers (`Column`, `ArrayColumn`) take
+   `target=` (which DataFrame) and `column_name=` (the column's name, defaulting to the field's
+   attribute name).
+8. **Unknown types are errors**, for now. A scalar field with no marker is a `Column`; an array,
+   or any other type, with no marker is an error when the class is defined. There should be a
+   way to attach custom combination rules at the `TaskResult` class level for further types.
+9. **`ImageVar` is only loosely coupled to `DetImage`**.
+10. **No DataFrames or string-keyed dicts inside a `TaskResult`.** A DataFrame inside one result
+    is not an intended use. Dicts whose string keys stand for columns are what `TaskResult`
+    exists to replace, so there is no marker that spreads a dict into columns. Instead, a
+    classmethod `from_dict()` builds a `TaskResult` from a dict, matching **field names only**
+    (not `column_name`).
+
+### 2.4 Storage
+
+11. **Formats.** Tables are pandas DataFrames; arrays are xarray Datasets. A separate, planned
+    binary container module (for example FITS) takes sets of those and writes them out.
+12. **Keys on the pandas side.** DataFrames are indexed by a `MultiIndex` built from the key,
+    one level per key field. When exporting to FITS tables, the index levels are split into
+    separate columns.
+13. **Keys on the xarray side.** A `DataArrayVar` variable or `DataTreeVar` node name is only a
+    readable label; the actual key is stored in the variable's or node's `attrs`, so it can always
+    be retrieved.
+    - `DataArrayVar`: the key values joined with `|`, e.g. `A|1|30.0`. (`.` is unsuitable because
+      values may be floats, and `_` and `\` were also considered and rejected. '/' was rejected because of its special meaning in HDF5 and/or NetCDF4 dataset spacings, and indeed in `DataTree` storage)
+    - `DataTreeVar`: one tree level per key field, e.g. `/A/1/30.0`.
+    - Repeated keys are an error for these two markers. They stay allowed for column markers.
+
+### 2.5 Migration
+
+14. **Tasks are migrated manually, one by one,** so the old and new classes coexist for a while.
+15. **The new classes live in a separate module that is clearly experimental**, with a note in
+    its docstring and in the docs, and a warning emitted once on import. The old `TaskResult`
+    stays untouched until the last task has moved over. Two renames over the course of the
+    migration (out of the experimental module, and the old name's deprecation) are acceptable.
+
+## 3. Proposed design
+
+These points follow from the decisions but have not been explicitly agreed.
+
+### 3.1 A `TaskResult` class
+
+With field functions:
+
+```python
+from eregion.experimental.results import TaskResult, task_result, column, array_column, data_array_var
+
+@task_result                     # wraps attrs.define(kw_only=True)
+class PTCRow(TaskResult):
+    mean:  float        = column(target="ptc", column_name="signal", unit="DN")
+    var:   float        = column(target="ptc")                       # column "var"
+    resid: np.ndarray   = array_column(target="ptc", column_name="residuals")
+    diff:  xr.DataArray = data_array_var(dims=("y", "x"))            # target "diff"
+    exptime: float                                                   # no marker: Column, default table
+
+PTCRow(key=img.key, mean=..., var=..., resid=..., diff=..., exptime=30.0)
+PTCRow.from_dict(record, key_fields=("det_id", "output"))
+```
+
+The same fields with `Annotated`:
+
+```python
+from typing import Annotated
+from eregion.experimental.results import Column, ArrayColumn, DataArrayVar
+
+    mean:  Annotated[float, Column(target="ptc", column_name="signal", unit="DN")]
+    resid: Annotated[np.ndarray, ArrayColumn(target="ptc", column_name="residuals")]
+    diff:  Annotated[xr.DataArray, DataArrayVar(dims=("y", "x"))]
+    exptime: Annotated[float, Column(unit="s")] = 0.0                # default after '='
+```
+
+- The `@task_result` decorator is explicit rather than applied automatically by the base
+  class, so that readers, IDEs and type checkers all see an attrs class.
+- Both styles produce the same marker object: each field function (`column()`,
+  `array_column()`, ...) is a thin wrapper that builds the marker (`Column`, `ArrayColumn`, ...)
+  and returns an `attrs.field` holding it in its `metadata`, with any `default=` / `factory=`.
+  Everything after the decorator has found a field's marker is shared.
+- The decorator declares the field functions as field specifiers (PEP 681,
+  `dataclass_transform(field_specifiers=...)`), so type checkers and IDEs understand the
+  generated `__init__`.
+- A field's marker is looked up in this order: a field function; an `Annotated` marker; the
+  class's `type_rules`; `Column` for scalar types; otherwise the unknown-type error. A field that
+  uses both a field function and an `Annotated` marker is an error when the class is defined,
+  even if the two agree.
+- Scalar types that get the default `Column`: `int`, `float`, `str`, `bool`, pint quantities,
+  uncertainties values, and their `| None` forms. Lists or tuples of numbers belong in an
+  `ArrayColumn` and are converted to an ndarray when the result is created.
+- For `Annotated` markers in modules that use `from __future__ import annotations`, annotations
+  are stored as strings; the decorator reads them with
+  `typing.get_type_hints(cls, include_extras=True)`. Field functions need no such step.
+
+### 3.2 Markers are combination rules
+
+Every marker, built-in or custom, follows one small interface:
+
+```python
+class Marker(Protocol):
+    target: str | None
+    def validate(self, value) -> None                    # when a TaskResult is created
+    def collect(self, keys: list, values: list) -> Any   # at freeze(): this field's piece of its target
+    def concat(self, a: Any, b: Any) -> Any              # joining two AggregateTaskResults
+```
+
+- Column markers add a column to a DataFrame shared with other fields; every other marker owns
+  its whole target.
+- Custom combination rules: a class may map a type to a rule for its unmarked fields of that
+  type (`type_rules = {MyThing: MyThingRule()}`), or a field may carry a custom marker directly.
+  The unknown-type error is raised only when neither applies.
+- Markers also carry unit and description, which end up in the DataFrame or Dataset for the
+  container module to write. Each marker's `validate()` checks a field's value when a result is
+  created: its type and, for array markers, declared dims. Units are only recorded for now, not
+  checked (see open question 3).
+- Target defaults: column markers go to one default DataFrame; `DataArrayVar`, `DataTreeVar` and
+  `ImageVar` default to one target per field, named after the field.
+- Name checks when the class is defined: each (target, column) pair is unique, and a DataFrame
+  target's name is not reused by a marker that owns its target. A column name that matches a
+  key field name can only be checked at freeze, since key types are not known in advance.
+
+### 3.3 `ImageVar`
+
+```python
+data: Annotated[DetImage, ImageVar(bundle=ImageBundle)]        # ImageBundle is the default
+fp:   Annotated[FocalPlaneImage, ImageVar(bundle=FPImageBundle)]
+```
+
+The marker uses only two things on the bundle class: `isinstance(value, bundle.image_class)` to
+validate and `bundle(values)` to collect. It never refers to `DetImage` itself. The aggregate
+keeps the key `MultiIndex` for this target alongside the bundle, aligned with its positions, so
+`ImageBundle` does not need to know about keys.
+
+### 3.4 Keys
+
+- A helper builds a NamedTuple type from a dict of identifying values, cached by field names,
+  so the same field names always give the same type.
+- `ImageCreator` turns each image's `image_type` dict into a key and stores it on the image
+  (for example `DetImage.key`). Later tasks pass it on with `key=img.key`.
+- `extend_key(key, output="A1")` returns a key with extra fields, for tasks that produce several
+  results per image.
+- Opt-in dynamic keys: a class may declare `key_from = ("det_id", "output")`, and its key is then
+  built from those fields when the result is created.
+
+### 3.5 Collector and aggregate
+
+- `TaskResultCollector` holds `TaskResult`s of one class in the order they arrived; `add()` and
+  `+=` are cheap. Every key must be the same NamedTuple type.
+- `collector.freeze()` builds the `AggregateTaskResult` and consumes the collector (it is emptied,
+  and adding to it afterwards is an error).
+- Only scalar `Column` values are copied, into column arrays. Arrays and images are referenced,
+  not copied: `ArrayColumn` cells point at the original arrays, Datasets reuse the DataArrays'
+  buffers, and bundles hold the original images. Consuming the collector stops anyone from
+  editing results whose data now belongs to a frozen aggregate.
+- `DataArrayVar` targets are assembled with `xr.merge(..., join="exact")`, so results whose
+  dimension sizes or coordinates differ raise an error instead of being padded with NaN.
+- `DataArrayVar` and `DataTreeVar` targets also get a key `MultiIndex` mapping each key to its
+  variable or node name, so selecting by key never parses a name.
+- Key material in `attrs`: one attribute per key field (e.g. `key.det_id = "A"`,
+  `key.output = 1`) plus `key_fields = ["det_id", "output", ...]` for their order. Storing each
+  field separately keeps its type (an `int` comes back as an `int`); the key type is rebuilt from
+  `key_fields` with the key helper.
+- Errors raised at freeze for these two markers: a key value containing `/` (reserved in
+  netCDF-4 and `DataTree`); two keys rendering to the same name (values may contain `|`, and
+  truncated floats may coincide); a repeated key; `None` or `bool` key values, which netCDF
+  attributes cannot hold, until an encoding is needed.
+- Names are rendered by one small function (`str()` of each value), so the format can change
+  later without affecting anything that selects by key.
+- Joining two aggregates (lazy batches) builds a new one with each marker's `concat`.
+- `params`, `upstream` and `timestamp` belong to the aggregate (once per flow node), not to each
+  `TaskResult`.
+- DataFrame targets have the key as a `MultiIndex` (`pd.MultiIndex.from_tuples(keys,
+  names=KeyType._fields)`):
+  - A one-field key still gives a one-level `MultiIndex`, so code downstream has no special case.
+  - Insertion order is kept; sorting is left to callers. Lookups on an unsorted index are slower
+    and may raise pandas' `PerformanceWarning`.
+  - Some pandas operations, such as `unstack()`, refuse repeated index entries.
+
+### 3.6 Accessing an aggregate
+
+- Targets are looked up by name: `agg["ptc"]`, `agg["diff"]`; `agg.targets` lists each name and
+  its kind. This replaces a single `as_dataframe()` / `as_dataset()`.
+- Flow references need no new syntax: `flow.node.ptc` resolves to that DataFrame, and
+  `flow.node.ptc('det_id == "A"')` filters it with `DataFrame.query`, which can refer to
+  `MultiIndex` level names.
+- The dry run lists a node's targets from its markers without running anything.
+
+### 3.7 `from_dict()`
+
+- `TaskResult.from_dict(d, key=...)` or `from_dict(d, key_fields=(...))`, which builds the key
+  from those entries of the dict.
+- Strict by default: an entry that matches no field raises an error naming the entry and listing
+  the fields; `extra="ignore"` allows dicts that knowingly carry more. Missing entries fall back
+  to field defaults; a required field with no entry is an error.
+- Plain `TaskResult(key=k, **d)` still works when the names match exactly; `from_dict()` exists
+  for key extraction and clearer errors.
+
+### 3.8 Saving
+
+- Saving goes through the container module: an aggregate hands over its DataFrames, Datasets and
+  bundles, and the container writes them.
+- FITS tables: `df.reset_index()` turns the index levels into columns. The level names are
+  recorded in the file (for example in a header card) so that loading can call
+  `set_index(names)` and rebuild the same key type.
+- Image bundles are written with the existing netCDF writer, as today.
+
+### 3.9 Experimental module and migration
+
+- Module: `eregion/experimental/results.py`. Tasks on the new design import from it, so every
+  import line shows that it is experimental.
+- `ExperimentalWarning`, a subclass of `UserWarning` (shown by default, unlike
+  `DeprecationWarning`), is emitted at the module's top level, so it fires once per process. One
+  `filterwarnings` line in the pytest config keeps the test suite quiet; a dedicated test checks
+  the warning is raised.
+- The two places in the framework that handle both designs, the class check in
+  `Task.__init_subclass__` and the flow runner, import the old class under another name (for
+  example `OldTaskResult`). Task code imports only the class it uses.
+- At the end of the migration the classes move to their final module, and both
+  `eregion.datamodels.results` and `eregion.experimental.results` keep old imports working
+  through a module-level `__getattr__` (PEP 562) that emits a `DeprecationWarning`.
+
+### 3.10 Flow runner
+
+- Accept the new `TaskResult` classes as a task's `task_result`.
+- Collect what `run()` / `lazy_run()` yield or return into a `TaskResultCollector`, and freeze it.
+- Lazy flows freeze each batch so downstream nodes can use it, and join batches into the
+  accumulated aggregate.
+
+## 4. Open questions
+
+1. **Lists and dicts whose content varies.** No real case has been found that does not fit the
+   markers above. An `ObjectColumn` (an unchecked object column) could be added if one appears;
+   a bag of settings shared by all results belongs in the aggregate's `params`.
+2. **Building a frozen `TaskResult` gradually.** Because results are frozen, a task cannot fill
+   in fields one at a time. A convenience builder or context manager that collects values and
+   creates the result at the end could be added later, if building results turns out to be
+   awkward in practice.
+3. **Checking units.** A facility for checking that a field's value has the units its marker
+   declares is needed, but it must not depend on pint alone: many tasks may want to use
+   `astropy.units`. A more general facility is needed later, one that translates units and
+   dimensions between libraries. Until then markers record their `unit` without checking it.
+
+## 5. Implementation steps
+
+Each step adds new code alongside the old and is reviewed on its own. Existing behaviour does
+not change until step 9.
+
+1. Key helpers: build and cache NamedTuple types, `extend_key()`. No new dependencies.
+2. Experimental module: `ExperimentalWarning`, the `TaskResult` base and the `@task_result`
+   decorator; adds `attrs` to `pyproject.toml` and the pytest warning filter.
+3. Marker interface with `Column` and `ArrayColumn` (`target=`, `column_name=`), the
+   unknown-type error and class-level `type_rules`.
+4. `TaskResultCollector` and `AggregateTaskResult` with DataFrame targets and the key
+   `MultiIndex`; joining aggregates.
+5. `from_dict()`.
+6. `ImageVar`.
+7. `DataArrayVar` and `DataTreeVar`, with key names and key `attrs`.
+8. Opt-in `key_from`.
+9. Flow runner support for the new classes, kept to a minimal diff.
+10. `ImageCreator` attaches a key to each image.
+11. Migrate the first task (`NoisePSD`, whose `AtomicNoiseResult` is already close), then the
+    others one at a time.
+
+The binary container module (writing DataFrames and Datasets to FITS) is separate work.

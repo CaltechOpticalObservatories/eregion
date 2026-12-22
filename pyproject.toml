@@ -66,6 +66,8 @@ docs = [
 
 [tool.pytest.ini_options]
 addopts = "-m 'not slow and not viz'"
+# Tests of eregion.experimental would otherwise all report its import warning.
+filterwarnings = ["ignore:eregion.experimental is experimental:UserWarning"]
 markers = [
     "slow: large-data/performance tests, excluded by default (run with -m slow)",
     "viz: generates viewable plot output on disk, excluded by default (run with -m viz)",
