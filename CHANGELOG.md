@@ -21,6 +21,13 @@
   fingerprint, one constant per region, or realistic noise; `build.py` writes config and FITS and loads them back;
   `regions.py` checks a region partition and readout order; `pipeline.py` runs the PTC chain and the statistics
   drawn from it; `api_snapshot.py` snapshots and diffs the public surface.
+- `Tests` CI workflow: the suite on Python 3.12 and 3.13, the `viz` mark, the API baseline diff, the duplication
+  check, and an end-to-end PTC run on synthetic frames with a known gain. `Build` is unchanged, so a packaging
+  failure and a test failure stay separate.
+- `tests/synthetic/duplication.py` and `test_duplication_check.py`: report logic that a skill script and the
+  harness each define separately. Compares normalised code lines, so a renamed constant or an inlined call chain
+  is caught where a name-collision check saw one of the four duplications that were there. Imports do not count,
+  and `IGNORED` holds the scaffolding every script of that shape carries.
 - Tests: `test_geometry_slicing.py` (regions partition, `parallel_axis: 'x'`, readout order, `set_var(region=)`
   round trip, `ext_slice`/`data_slice` decoupling, mask x region), `test_focalplane_assembly.py` (tile placement,
   flips and rotation), `test_invariants.py` (gain, read noise, PTC linearity, overscan subtraction, master bias
