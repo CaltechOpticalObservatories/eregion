@@ -14,8 +14,8 @@ flows:
         run:
           params:
             input_source: ${BIAS_INPUT_SOURCE}
-            identifier_func: eregion.tasks.custom.guess_image_type_from_filename_DEIMOS
-            fileloader_func: eregion.tasks.custom.load_image_fits_DEIMOS
+            identifier_func: ${IDENTIFIER_FUNC:null}
+            fileloader_func: ${FILELOADER_FUNC:null}
             data_on_demand: true
 
       - name: overscan_sub
@@ -24,7 +24,8 @@ flows:
           params:
             which_scan: 'serial_overscan'
             method: 'median_by_axis'
-            trim_start: 6
+            trim_start: ${TRIM_SCAN_START:0}
+            trim_end: ${TRIM_SCAN_END:0}
         run:
           inputs:
             images: masterbias_flow.bias_creator.data('type == "bias"')
@@ -56,12 +57,11 @@ flows:
         init:
           params:
             detector_config: ${DETECTOR_CONFIG}
-            max_batch_size: 32
         run:
           params:
             input_source: ${INPUT_SOURCE}
-            identifier_func: eregion.tasks.custom.guess_image_type_from_filename_DEIMOS
-            fileloader_func: eregion.tasks.custom.load_image_fits_DEIMOS
+            identifier_func: ${IDENTIFIER_FUNC:null}
+            fileloader_func: ${FILELOADER_FUNC:null}
             data_on_demand: true
 
       - name: overscan_sub
@@ -70,7 +70,8 @@ flows:
           params:
             which_scan: 'serial_overscan'
             method: 'median_by_axis'
-            trim_start: 6
+            trim_start: ${TRIM_SCAN_START:0}
+            trim_end: ${TRIM_SCAN_END:0}
         run:
           inputs:
             images: ptc_flow.creator.data('type == "flat"')

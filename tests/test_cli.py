@@ -46,7 +46,30 @@ def test_parse_var_options_empty():
 
 
 def test_parse_var_options_parses_key_value_pairs():
-    assert parse_var_options(["a=1", "b=two"]) == {"a": "1", "b": "two"}
+    assert parse_var_options(["a=1", "b=two"]) == {"a": 1, "b": "two"}
+
+
+def test_parse_var_options_types_values_as_yaml():
+    # The same rule a ${NAME:default} in a config uses, so --var and a default agree.
+    assert parse_var_options(["i=6", "f=1.5", "t=true", "n=null", "s=two"]) == {
+        "i": 6, "f": 1.5, "t": True, "n": None, "s": "two",
+    }
+
+
+def test_parse_var_options_keeps_values_yaml_cannot_read():
+    # A bare glob starts with YAML's alias marker; the raw string is what was meant.
+    assert parse_var_options(["g=*.fits"]) == {"g": "*.fits"}
+    assert parse_var_options(["p=/data/raw/*.fits"]) == {"p": "/data/raw/*.fits"}
+
+
+def test_parse_var_options_quoted_value_stays_a_string():
+    assert parse_var_options(['t="no"']) == {"t": "no"}
+    assert parse_var_options(["t=no"]) == {"t": False}
+
+
+def test_parse_var_options_rejects_a_pair_without_an_equals():
+    with pytest.raises(typer.BadParameter):
+        parse_var_options(["novalue"])
 
 
 def test_validate_runnable_config_prints_dag_and_does_not_execute():
