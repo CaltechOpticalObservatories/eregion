@@ -38,7 +38,9 @@ Two existing classes already point towards the new design:
 2. **Three classes**, named for users who are astronomers rather than software engineers (no
    "atomic" terminology):
    - **`TaskResult`**: one result, such as a single row of a PTC table or a single image
-     subtraction, rather than a whole task run.
+     subtraction, rather than a whole task run. Frozen (immutable once created), for now: the
+     aggregate shares arrays with the results it was built from, so they must not change
+     afterwards. A task therefore computes every value before creating the result.
    - **`TaskResultCollector`**: mutable; gathers `TaskResult`s as a task or batch produces them.
    - **`AggregateTaskResult`**: frozen; built from a collector, holding the combined DataFrames,
      Datasets and image bundles. This is what flows pass on and what gets saved.
@@ -305,6 +307,10 @@ keeps the key `MultiIndex` for this target alongside the bundle, aligned with it
 1. **Lists and dicts whose content varies.** No real case has been found that does not fit the
    markers above. An `ObjectColumn` (an unchecked object column) could be added if one appears;
    a bag of settings shared by all results belongs in the aggregate's `params`.
+2. **Building a frozen `TaskResult` gradually.** Because results are frozen, a task cannot fill
+   in fields one at a time. A convenience builder or context manager that collects values and
+   creates the result at the end could be added later, if building results turns out to be
+   awkward in practice.
 
 ## 5. Implementation steps
 
