@@ -28,6 +28,15 @@
   `tests/baseline/eregion_api.json`.
 
 ### Changed
+- **`--var KEY=VALUE` reads VALUE as YAML**, the rule `${NAME:default}` inside a config already used, so a
+  variable has the same type whichever way it arrives: `--var TRIM_SCAN_START=6` is the int 6 and
+  `--var IDENTIFIER_FUNC=null` is None. Before, every value was a string, which a task expecting a number or
+  None could not use. A value YAML cannot read, such as the glob `*.fits`, is kept as the string it was; quote
+  one YAML would otherwise type (`--var 'IMAGE_TYPE="no"'`).
+- `configs/flows/ptc_example.yaml` no longer hardcodes the DEIMOS reader. The identifier and file loader
+  (`${IDENTIFIER_FUNC}`, `${FILELOADER_FUNC}`) and the overscan trim (`${TRIM_SCAN_START}`, `${TRIM_SCAN_END}`)
+  are variables, each defaulting to the task's own default, so the example runs on any detector whose headers
+  carry `IMAGETYP`/`EXPTIME` without passing anything but the four paths.
 - **One Dataset per image.** A `DetImage` keeps its data, masks and labels in one `xr.Dataset` (`img.dataset`), named
   by kind: `<prefix>_mask` vars are bool masks, `<prefix>_label` vars integer labels (0 is background), anything
   else is data. Masks cover the whole image, so a mask set on one output exists (all False) on the others.
@@ -72,6 +81,8 @@
   mask key.
 
 ### Fixed
+- `ptc_example.yaml` passed the overscan trim as `trim_stop`, a key `ScanSubtraction` never reads: it landed in
+  `meta` unused and the trim silently stayed 0. The key is `trim_end`.
 - `tests/test_ptc_visualization.py` built its synthetic table with a `std_diff` column, which `PTC.make_ptc_table`
   stopped producing before the test was written; `PTCCurvePlotter` reads `std`, so both tests failed with
   `KeyError: 'std'` from the day they landed. The `viz` mark being deselected by default hid it.
