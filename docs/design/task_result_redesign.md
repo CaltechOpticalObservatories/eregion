@@ -43,7 +43,6 @@ Two existing classes already point towards the new design:
    - **`AggregateTaskResult`**: frozen; built from a collector, holding the combined DataFrames,
      Datasets and image bundles. This is what flows pass on and what gets saved.
 
-   The collector/aggregate pair works like `set` / `frozenset`.
 3. **One `TaskResult` class per task**, for now. A task that would produce two kinds of result
    with different keys is split into two tasks. This was chosen for simplicity, knowing it is
    hard to take back; the public interface should avoid assuming it where that costs nothing.
@@ -79,7 +78,7 @@ Two existing classes already point towards the new design:
 8. **Unknown types are errors**, for now. A scalar field with no marker is a `Column`; an array,
    or any other type, with no marker is an error when the class is defined. There should be a
    way to attach custom combination rules at the `TaskResult` class level for further types.
-9. **`ImageVar` is only loosely coupled to `DetImage`**, which is about to change too.
+9. **`ImageVar` is only loosely coupled to `DetImage`**.
 10. **No DataFrames or string-keyed dicts inside a `TaskResult`.** A DataFrame inside one result
     is not an intended use. Dicts whose string keys stand for columns are what `TaskResult`
     exists to replace, so there is no marker that spreads a dict into columns. Instead, a
@@ -97,7 +96,7 @@ Two existing classes already point towards the new design:
     readable label; the actual key is stored in the variable's or node's `attrs`, so it can always
     be retrieved.
     - `DataArrayVar`: the key values joined with `|`, e.g. `A|1|30.0`. (`.` is unsuitable because
-      values may be floats, and `_` and `\` were also considered and rejected.)
+      values may be floats, and `_` and `\` were also considered and rejected. '/' was rejected because of its special meaning in HDF5 and/or NetCDF4 dataset spacings, and indeed in `DataTree` storage)
     - `DataTreeVar`: one tree level per key field, e.g. `/A/1/30.0`.
     - Repeated keys are an error for these two markers. They stay allowed for column markers.
 
