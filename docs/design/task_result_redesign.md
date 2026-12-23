@@ -338,6 +338,13 @@ keeps the key `MultiIndex` for this target alongside the bundle, aligned with it
    dimensions between libraries. Until then markers record their `unit` without checking it,
    except that a `Column` of quantities converts each value to its `unit`, through the library of
    the value (see 3.2).
+   - Follow-up: a marker's `unit` is a plain string that only the value's library parses, and only
+     when the first value is validated, so a misspelt unit goes unnoticed until then (and forever
+     on a plain `float` field). The string is also written in that library's spelling (pint's
+     `electron` and `**`, astropy's `e-` and `^`), and `attrs["units"]` does not say which. A
+     `QuantityType.parse_unit(unit)` called when the class is defined would catch misspelt units
+     early, and recording the quantity type's name next to each unit would let the container
+     module translate it to FITS for any library.
 
 ## 5. Implementation steps
 
