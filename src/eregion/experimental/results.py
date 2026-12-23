@@ -343,7 +343,7 @@ class AggregateTaskResult:
                 units.setdefault(table, {}).update(
                     {c: marker.unit for c in marker.columns(name) if marker.unit})
             elif isinstance(marker, TargetMarker):
-                data[marker.target_name(name)] = marker.collect(name, values)
+                data[marker.target_name(name)] = marker.collect(name, [r.key for r in results], values)
             else:
                 raise TypeError(f"{result_class.__name__}.{name}: {type(marker).__name__} fields "
                                 f"cannot be collected yet")

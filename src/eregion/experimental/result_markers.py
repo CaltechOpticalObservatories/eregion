@@ -222,11 +222,13 @@ class TargetMarker(Marker):
         return self.target or field_name
 
     @abstractmethod
-    def collect(self, field_name: str, values: list) -> Any:
+    def collect(self, field_name: str, keys: list[tuple], values: list) -> Any:
         """
         Build this marker's target from the values of one field, one value per TaskResult.
         :param field_name: str
             Name of the field, for error messages.
+        :param keys: list[tuple]
+            The results' keys, in the order of the results.
         :param values: list
             The field's values, in the order of the results.
         :return: Any
@@ -297,7 +299,7 @@ class ImageVar(TargetMarker):
             raise TypeError(f"'{name}' is an ImageVar of {self.bundle.__name__}, so it must hold a "
                             f"{self.bundle.image_class.__name__}, got {type(value).__name__}")
 
-    def collect(self, field_name: str, values: list) -> Any:
+    def collect(self, field_name: str, keys: list[tuple], values: list) -> Any:
         if not self._all_present(field_name, values, "an image"):
             return None
         return self.bundle(list(values))
