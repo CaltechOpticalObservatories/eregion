@@ -102,7 +102,8 @@ class TaskResult:
             The field values by field name; with `key_fields`, also the key's values. It is not
             modified.
         :param key: tuple | None
-            The result's key. Give exactly one of `key` and `key_fields`.
+            The result's key. Give exactly one of `key` and `key_fields`, unless the class sets
+            `key_from`: then give neither, as the key is built from those fields.
         :param key_fields: Sequence[str] | None
             The entries of `values` to make the key from, in the key's order. They go to the key
             only, so none may be the name of a field.
@@ -111,7 +112,11 @@ class TaskResult:
         :return: TaskResult
             A result of this class.
         """
-        if (key is None) == (key_fields is None):
+        if cls.key_from is not None:
+            if key is not None or key_fields is not None:
+                raise TypeError(f"{cls.__name__} builds its key from {cls.key_from}, so from_dict takes "
+                                f"neither key= nor key_fields=")
+        elif (key is None) == (key_fields is None):
             raise TypeError("from_dict needs exactly one of key= and key_fields=")
         fields = {field.name: field for field in attrs.fields(cls) if field.name != "key"}
         entries = dict(values)
@@ -132,7 +137,9 @@ class TaskResult:
         if missing:
             raise TypeError(f"{cls.__name__}.from_dict: missing required fields {missing}")
         kwargs = {fields[name].alias: value for name, value in entries.items() if name in fields}
-        return cls(key=key, **kwargs)
+        if key is not None:
+            kwargs["key"] = key
+        return cls(**kwargs)
 
 
 @dataclass_transform(kw_only_default=True, frozen_default=True, eq_default=False,
