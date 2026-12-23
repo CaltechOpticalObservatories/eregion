@@ -157,3 +157,12 @@ def test_results_with_different_key_types_are_not_equal():
 def test_results_are_not_hashable():
     with pytest.raises(TypeError):
         hash(make_row())
+
+
+def test_marker_without_validate_cannot_be_created():
+    @attrs.frozen(kw_only=True)
+    class NoValidate(Marker):
+        pass
+
+    with pytest.raises(TypeError, match="abstract method 'validate'"):
+        NoValidate()

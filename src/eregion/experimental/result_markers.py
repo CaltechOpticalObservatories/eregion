@@ -9,6 +9,7 @@ A marker is attached to a field in either of two ways, which give the same resul
 A field of a scalar type with no marker is a `Column`. See the design notes in
 docs/design/task_result_redesign.md.
 """
+from abc import ABC, abstractmethod
 from typing import Any
 
 import attrs
@@ -29,15 +30,17 @@ SCALAR_TYPES = (int, float, complex, str, bool, np.generic, pint.Quantity, UFloa
 
 
 @attrs.frozen(kw_only=True)
-class Marker:
+class Marker(ABC):
     """
     Base class for markers: how one field of a TaskResult is checked, compared and combined.
+    Subclasses must implement `validate`, even if only to accept every value.
 
     :param target: str | None
         Name of the part of the aggregate the field goes to; None for the marker's default.
     """
     target: str | None = None
 
+    @abstractmethod
     def validate(self, name: str, value: Any) -> None:
         """
         Check a field's value when a TaskResult is created; raise if it is not acceptable.
