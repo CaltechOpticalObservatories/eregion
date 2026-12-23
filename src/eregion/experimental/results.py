@@ -20,7 +20,7 @@ from uncertainties import UFloat
 
 from .result_keys import is_named_tuple, make_key
 from .result_markers import (MARKER_KEY, SCALAR_TYPES, Column, ColumnMarker, Marker, TargetMarker,
-                             array_column, column, image_var)
+                             array_column, column, data_array_var, image_var)
 from .result_units import quantity_type_for_hint
 
 
@@ -111,7 +111,7 @@ class TaskResult:
 
 
 @dataclass_transform(kw_only_default=True, frozen_default=True, eq_default=False,
-                     field_specifiers=(attrs.field, column, array_column, image_var))
+                     field_specifiers=(attrs.field, column, array_column, image_var, data_array_var))
 def task_result[T: TaskResult](cls: type[T]) -> type[T]:
     """
     Make a `TaskResult` subclass into a frozen attrs class with keyword-only fields, and find

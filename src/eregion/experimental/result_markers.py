@@ -9,14 +9,15 @@ A marker is attached to a field in either of two ways, which give the same resul
 A field of a scalar type with no marker is a `Column`. A `Column` annotated as a quantity, e.g.
 ``pint.Quantity``, needs a ``unit=`` and stores magnitudes in that unit; one annotated with an
 uncertainty, ``UFloat`` or ``pint.Quantity[UFloat]``, also writes a ``<column>_err`` column. An
-`ImageVar` gathers images into an image bundle of their own. See the design notes in
-docs/design/task_result_redesign.md.
+`ImageVar` gathers images into an image bundle of their own, and a `DataArrayVar` arrays into an
+xarray Dataset. See the design notes in docs/design/task_result_redesign.md.
 """
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar
 
 import attrs
 import numpy as np
+import xarray as xr
 from uncertainties import UFloat
 
 from eregion.datamodels.image import ImageBundle
@@ -319,3 +320,155 @@ def image_var(*, bundle: type = ImageBundle, target: str | None = None, default:
     """
     marker = ImageVar(target=target, bundle=bundle)
     return attrs.field(default=default, factory=factory, metadata={MARKER_KEY: marker})
+
+
+@attrs.frozen(kw_only=True)
+class DataArrayVar(TargetMarker):
+    """
+    An array with the same dims in every result, gathered into an xarray Dataset with one variable
+    per TaskResult. A variable is named after its key, the key's values joined with '|' (e.g.
+    'A|1|30.0'); the name is only a label, and the key itself is in the variable's attrs (see
+    `key_attrs`). Use `AggregateTaskResult.target_names` to find a key's variable.
+
+    All the arrays must lie on one grid: the same sizes, equal coordinates where they have them,
+    and a dimension must have a coordinate in every result or in none. As for `ImageVar`, the
+    field may be None, but then in every result.
+
+    :param dims: tuple[str, ...] | None
+        The dims every array must have, in order; None not to check them.
+    :param unit: str | None
+        Unit of the arrays' values, recorded as each variable's ``units`` attribute.
+    :param description: str | None
+        Description of the arrays, recorded as each variable's ``description`` attribute.
+    """
+    kind: ClassVar[str] = "dataset"
+    dims: tuple[str, ...] | None = attrs.field(default=None, converter=attrs.converters.optional(tuple))
+    unit: str | None = None
+    description: str | None = None
+
+    def key_name(self, key: tuple) -> str:
+        """:return: str, name of the variable for the result with this key."""
+        return "|".join(str(value) for value in key)
+
+    def validate(self, name: str, value: Any) -> None:
+        if value is None:
+            return
+        if not isinstance(value, xr.DataArray):
+            raise TypeError(f"'{name}' is a DataArrayVar, so it must hold an xarray DataArray, "
+                            f"got {type(value).__name__}")
+        if self.dims is not None and value.dims != self.dims:
+            raise ValueError(f"'{name}' must have dims {self.dims}, got {value.dims}")
+
+    def collect(self, field_name: str, keys: list[tuple], values: list) -> Any:
+        if not self._all_present(field_name, values, "an array"):
+            return None
+        _check_key_values(field_name, keys)
+        names = [self.key_name(key) for key in keys]
+        _check_unique_names(field_name, keys, names)
+        _check_same_coordinate_dims(field_name, values)
+        extra = {"units": self.unit, "description": self.description}
+        parts = []
+        for key, name, value in zip(keys, names, values):
+            # A shallow copy shares the array's data but not its attrs, so the result is unchanged
+            variable = value.copy(deep=False).rename(name)
+            variable.attrs = {**value.attrs, **key_attrs(key),
+                              **{attr: text for attr, text in extra.items() if text is not None}}
+            parts.append(variable.to_dataset())
+        return _merge_exact(field_name, parts)
+
+    def concat(self, field_name: str, targets: list) -> Any:
+        if not self._all_targets_present(field_name, targets, "arrays"):
+            return None
+        _check_names_in_one_target(field_name, [list(dataset.data_vars) for dataset in targets])
+        _check_same_coordinate_dims(field_name, targets)
+        return _merge_exact(field_name, targets)
+
+
+def data_array_var(*, dims: tuple[str, ...] | None = None, target: str | None = None, unit: str | None = None,
+                   description: str | None = None, default: Any = attrs.NOTHING, factory: Any = None) -> Any:
+    """
+    Declare a field as a `DataArrayVar`, e.g. ``master: xr.DataArray = data_array_var(dims=("y", "x"))``.
+
+    The marker arguments are those of `DataArrayVar`; `default` and `factory` are those of
+    `attrs.field`.
+    """
+    marker = DataArrayVar(target=target, dims=dims, unit=unit, description=description)
+    return attrs.field(default=default, factory=factory, metadata={MARKER_KEY: marker})
+
+
+def key_attrs(key: tuple) -> dict[str, Any]:
+    """
+    The attrs that record a key on an xarray variable or DataTree node: ``key.<field>`` for each
+    key field, keeping its value's type, and ``key_fields`` for their order. The key type can be
+    rebuilt from ``key_fields`` with `result_keys.key_type`.
+    :param key: tuple
+        The key.
+    :return: dict[str, Any]
+    """
+    return {f"key.{name}": value for name, value in zip(key._fields, key)} | {"key_fields": list(key._fields)}
+
+
+def _check_key_values(field_name: str, keys: list[tuple], allow_empty: bool = True) -> None:
+    """Check that every key value can be used in an xarray name and stored in netCDF attrs."""
+    for key in keys:
+        for name, value in zip(key._fields, key):
+            if value is None or isinstance(value, (bool, np.bool_)):
+                problem = f"is {value!r}; netCDF attributes cannot hold None or bool values"
+            elif "/" in str(value):
+                problem = f"is {value!r}, which contains '/', reserved in netCDF-4 and DataTree names"
+            elif not allow_empty and str(value) == "":
+                problem = "is empty, which would give an empty node name"
+            else:
+                continue
+            raise ValueError(f"'{field_name}': key field '{name}' of key {key} {problem}")
+
+
+def _check_unique_names(field_name: str, keys: list[tuple], names: list[str]) -> None:
+    """Check that no two keys give the same name, as repeated keys or keys that render alike do."""
+    seen = {}
+    for key, name in zip(keys, names):
+        if name in seen:
+            raise ValueError(f"'{field_name}': keys {seen[name]} and {key} give the same name {name!r}")
+        seen[name] = key
+
+
+def _check_names_in_one_target(field_name: str, name_lists: list[list[str]]) -> None:
+    """Check that no name is in more than one of the targets being concatenated."""
+    seen, repeated = set(), []
+    for names in name_lists:
+        for name in names:
+            if name in seen:
+                repeated.append(name)
+            seen.add(name)
+    if repeated:
+        raise ValueError(f"'{field_name}': the names {repeated} are in more than one aggregate")
+
+
+def _check_same_coordinate_dims(field_name: str, arrays: list) -> None:
+    """
+    Check that the same dimensions have a coordinate in every array or Dataset. Merging with
+    join="exact" compares coordinates only where both sides have them, so without this an array
+    with no coordinate would silently take another's.
+    """
+    if not arrays:
+        return
+    first = _indexed_dims(arrays[0])
+    for array in arrays[1:]:
+        differing = first ^ _indexed_dims(array)
+        if differing:
+            raise ValueError(f"'{field_name}' has a coordinate on dimension '{sorted(differing)[0]}' in some "
+                             f"results and not in others; give it in all of them or in none")
+
+
+def _indexed_dims(array: xr.DataArray | xr.Dataset) -> set[str]:
+    """:return: set[str], the dimensions of an array or Dataset that have a coordinate."""
+    return {dim for dim in array.dims if dim in array.indexes}
+
+
+def _merge_exact(field_name: str, datasets: list[xr.Dataset]) -> xr.Dataset:
+    """Merge Datasets whose variables must lie on one grid, without copying their data."""
+    try:
+        # "override" keeps each variable's own attrs; the Datasets themselves have none
+        return xr.merge(datasets, join="exact", combine_attrs="override")
+    except (xr.AlignmentError, xr.MergeError) as error:
+        raise ValueError(f"'{field_name}': the arrays do not share one grid: {error}") from error
