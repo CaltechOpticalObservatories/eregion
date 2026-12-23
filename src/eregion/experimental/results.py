@@ -15,6 +15,7 @@ from typing import (Annotated, Any, ClassVar, Self, Union, dataclass_transform, 
                     get_type_hints)
 
 import attrs
+import numpy as np
 import pandas as pd
 from uncertainties import UFloat
 
@@ -23,6 +24,10 @@ from .result_markers import (MARKER_KEY, SCALAR_TYPES, Column, ColumnMarker, Dat
                              Marker, TargetMarker, array_column, column, data_array_var, data_tree_var,
                              image_var)
 from .result_units import quantity_type_for_hint
+
+
+# Types of the values of key_from fields
+KEY_VALUE_TYPES = (str, int, float, complex, bool, np.generic)
 
 
 def _check_key(instance: Any, attribute: attrs.Attribute, value: Any) -> None:
@@ -44,11 +49,19 @@ class TaskResult:
     Results compare equal when they are of the same class and have equal keys and fields, each
     field compared by its marker. They are not hashable, since fields may hold arrays.
 
+    A subclass may instead build its key from some of its own fields, by assigning (without an
+    annotation) e.g. ``key_from = ("det_id", "output")``. The key is then not passed to the
+    constructor. These key fields hold plain scalars, have no marker, and appear in an aggregate
+    only as levels of its key index.
+
     :param key: tuple
         The NamedTuple identifying this result, e.g. made with
         `eregion.experimental.result_keys.make_key`.
     """
     key: tuple = attrs.field(validator=_check_key)
+
+    # Names of the fields to build the key from, in order; None to have the key passed in
+    key_from: ClassVar[tuple[str, ...] | None] = None
 
     # Markers for fields of types with no marker of their own, e.g. {MyThing: MyThingMarker()}
     type_rules: ClassVar[dict[type, Marker]] = {}
@@ -56,6 +69,17 @@ class TaskResult:
     _markers: ClassVar[dict[str, Marker]] = {}
 
     def __attrs_post_init__(self) -> None:
+        if self.key_from is not None:
+            if self.key is not None:
+                raise TypeError(f"{type(self).__name__} builds its key from {self.key_from}, so key= "
+                                f"must not be given")
+            for name in self.key_from:
+                value = getattr(self, name)
+                if value is not None and not isinstance(value, KEY_VALUE_TYPES):
+                    raise TypeError(f"'{name}' is a key field, so it must hold a str, int, float, complex, "
+                                    f"bool or numpy scalar, got {type(value).__name__}: {value!r}")
+            # The result is frozen, so the built key is set as attrs does in its own __init__
+            object.__setattr__(self, "key", make_key({name: getattr(self, name) for name in self.key_from}))
         for name, marker in self._markers.items():
             marker.validate(name, getattr(self, name))
 
@@ -125,6 +149,13 @@ def task_result[T: TaskResult](cls: type[T]) -> type[T]:
     """
     if not (isinstance(cls, type) and issubclass(cls, TaskResult)):
         raise TypeError(f"@task_result can only decorate subclasses of TaskResult, got {cls!r}")
+    if cls.key_from is None and any(base.key_from is not None for base in cls.__mro__[1:]
+                                    if issubclass(base, TaskResult)):
+        raise TypeError(f"{cls.__name__} cannot turn off key_from, which a base class sets")
+    if cls.key_from is not None:
+        # The key is built from fields, so it is no longer a required constructor argument
+        cls.__annotations__["key"] = tuple | None
+        cls.key = attrs.field(default=None)
     result_cls = attrs.define(cls, kw_only=True, frozen=True, eq=False)
     result_cls._markers = _find_markers(result_cls)
     return result_cls
@@ -139,9 +170,10 @@ def _find_markers(cls: type[TaskResult]) -> dict[str, Marker]:
         Each field's marker, by field name; the key is not included.
     """
     hints = get_type_hints(cls, include_extras=True)
+    key_fields = _check_key_from(cls, hints)
     markers = {}
     for field in attrs.fields(cls):
-        if field.name != "key":
+        if field.name != "key" and field.name not in key_fields:
             marker = _field_marker(cls, field, hints[field.name])
             if isinstance(marker, Column):
                 marker = _column_for_annotation(f"{cls.__name__}.{field.name}", marker, hints[field.name])
@@ -169,6 +201,34 @@ def _find_markers(cls: type[TaskResult]) -> dict[str, Marker]:
                                 f"target '{target}'")
             owners[target] = name
     return markers
+
+
+def _check_key_from(cls: type[TaskResult], hints: dict[str, Any]) -> tuple[str, ...]:
+    """
+    Check a class's `key_from`: at least one field, none repeated, each a field of the class
+    annotated as a plain scalar and with no marker.
+    :return: tuple[str, ...]
+        The key fields; empty if the class does not set `key_from`.
+    """
+    if cls.key_from is None:
+        return ()
+    key_fields = tuple(cls.key_from)
+    if not key_fields:
+        raise TypeError(f"{cls.__name__}.key_from needs at least one field")
+    if len(set(key_fields)) != len(key_fields):
+        raise TypeError(f"{cls.__name__}.key_from repeats a field: {key_fields}")
+    fields = {field.name: field for field in attrs.fields(cls) if field.name != "key"}
+    for name in key_fields:
+        if name not in fields:
+            raise TypeError(f"{cls.__name__} has no field '{name}' to build its key from")
+        if MARKER_KEY in fields[name].metadata or any(
+                isinstance(item, Marker) for item in getattr(hints[name], "__metadata__", ())):
+            raise TypeError(f"'{name}' is a key field, so it cannot have a marker")
+        members = _hint_members(hints[name])
+        if not all(isinstance(t, type) and issubclass(t, KEY_VALUE_TYPES) for t in members):
+            raise TypeError(f"'{name}' is a key field, so it must be annotated as a str, int, float, "
+                            f"complex, bool or numpy scalar type, got {hints[name]!r}")
+    return key_fields
 
 
 def _field_marker(cls: type[TaskResult], field: attrs.Attribute, hint: Any) -> Marker:
