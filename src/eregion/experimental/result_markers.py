@@ -8,15 +8,18 @@ A marker is attached to a field in either of two ways, which give the same resul
 
 A field of a scalar type with no marker is a `Column`. A `Column` annotated as a quantity, e.g.
 ``pint.Quantity``, needs a ``unit=`` and stores magnitudes in that unit; one annotated with an
-uncertainty, ``UFloat`` or ``pint.Quantity[UFloat]``, also writes a ``<column>_err`` column. See the
-design notes in docs/design/task_result_redesign.md.
+uncertainty, ``UFloat`` or ``pint.Quantity[UFloat]``, also writes a ``<column>_err`` column. An
+`ImageVar` gathers images into an image bundle of their own. See the design notes in
+docs/design/task_result_redesign.md.
 """
 from abc import ABC, abstractmethod
-from typing import Any
+from typing import Any, ClassVar
 
 import attrs
 import numpy as np
 from uncertainties import UFloat
+
+from eregion.datamodels.image import ImageBundle
 
 from .result_units import QUANTITY_TYPES, QuantityType, quantity_type_for_value
 
@@ -201,4 +204,92 @@ def array_column(*, target: str | None = None, column_name: str | None = None, u
     `attrs.field`.
     """
     marker = ArrayColumn(target=target, column_name=column_name, unit=unit, description=description)
+    return attrs.field(default=default, factory=factory, metadata={MARKER_KEY: marker})
+
+
+@attrs.frozen(kw_only=True)
+class TargetMarker(Marker):
+    """
+    Base class for markers that write a whole target of their own, which no other field shares.
+
+    Every target holds one entry per result, in the order of the aggregate's keys, or is absent.
+    """
+    # Kind of target, as listed by AggregateTaskResult.targets
+    kind: ClassVar[str]
+
+    def target_name(self, field_name: str) -> str:
+        """:return: str, name of the target this marker writes for the field `field_name`."""
+        return self.target or field_name
+
+    def collect(self, field_name: str, values: list) -> Any:
+        """
+        Build this marker's target from the values of one field, one value per TaskResult.
+        :param field_name: str
+            Name of the field, for error messages.
+        :param values: list
+            The field's values, in the order of the results.
+        :return: Any
+            The target, or None if it is absent.
+        """
+        raise NotImplementedError
+
+    def concat(self, field_name: str, targets: list) -> Any:
+        """
+        Concatenate the targets this marker built for several non-empty aggregates, in order.
+        :param field_name: str
+            Name of the field, for error messages.
+        :param targets: list
+            The targets, each as built by `collect`.
+        :return: Any
+            The combined target, or None if it is absent.
+        """
+        raise NotImplementedError
+
+
+@attrs.frozen(kw_only=True)
+class ImageVar(TargetMarker):
+    """
+    An image, gathered into an image bundle with one image per TaskResult.
+
+    The field may be None, e.g. for diagnostic images, but then it must be None in every result:
+    the target is then absent, and the aggregate gives None for it.
+
+    :param bundle: type
+        The image bundle class to gather the images in. Its `image_class` is the class the field's
+        values must have.
+    """
+    kind: ClassVar[str] = "images"
+    bundle: type = ImageBundle
+
+    def validate(self, name: str, value: Any) -> None:
+        if value is not None and not isinstance(value, self.bundle.image_class):
+            raise TypeError(f"'{name}' is an ImageVar of {self.bundle.__name__}, so it must hold a "
+                            f"{self.bundle.image_class.__name__}, got {type(value).__name__}")
+
+    def collect(self, field_name: str, values: list) -> Any:
+        present = sum(value is not None for value in values)
+        if values and present == 0:
+            return None
+        if present != len(values):
+            raise ValueError(f"'{field_name}' holds an image in {present} of {len(values)} results; an "
+                             f"ImageVar must hold one in all of them or in none")
+        return self.bundle(list(values))
+
+    def concat(self, field_name: str, targets: list) -> Any:
+        absent = sum(target is None for target in targets)
+        if absent == len(targets):
+            return None
+        if absent:
+            raise ValueError(f"'{field_name}' holds images in some aggregates and not in others")
+        return self.bundle([image for bundle in targets for image in bundle])
+
+
+def image_var(*, bundle: type = ImageBundle, target: str | None = None, default: Any = attrs.NOTHING,
+              factory: Any = None) -> Any:
+    """
+    Declare a field as an `ImageVar`, e.g. ``diag: DetImage | None = image_var(default=None)``.
+
+    The marker arguments are those of `ImageVar`; `default` and `factory` are those of `attrs.field`.
+    """
+    marker = ImageVar(target=target, bundle=bundle)
     return attrs.field(default=default, factory=factory, metadata={MARKER_KEY: marker})
