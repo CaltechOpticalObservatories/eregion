@@ -246,6 +246,17 @@ empty bundle. `None` is accepted whether or not the annotation says `| None`, as
   results per image.
 - Opt-in dynamic keys: a class may declare `key_from = ("det_id", "output")`, and its key is then
   built from those fields when the result is created.
+  - `key=` is then an error, rather than a key to extend with those fields. Extending
+    (`PTCRow(key=img.key, output="A1")` giving `extend_key(img.key, output="A1")`) would suit
+    several results per image, but would make the key type depend on how the result was made;
+    it can be added later if tasks want it.
+  - Key fields are annotated as `str`, `int`, `float`, `complex`, `bool` or a numpy scalar type,
+    optionally `| None`, and hold such values. They have no marker: they appear in an aggregate
+    only as levels of its key index, not also as columns, since a column and an index level of the
+    same name mean different things in `df["det_id"]` and `df.query("det_id == ...")`. Use
+    `df.index.get_level_values("det_id")` or `df.reset_index()` to get them as columns.
+  - `from_dict` takes neither `key=` nor `key_fields=` for such a class.
+  - A subclass inherits `key_from` and may change it, but cannot turn it off.
 
 ### 3.5 Collector and aggregate
 
