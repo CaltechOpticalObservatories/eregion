@@ -10,14 +10,15 @@ See the design notes in docs/design/task_result_redesign.md.
 """
 import copy
 import types
-from collections.abc import Iterable
-from typing import Annotated, Any, ClassVar, Union, dataclass_transform, get_args, get_origin, get_type_hints
+from collections.abc import Iterable, Mapping, Sequence
+from typing import (Annotated, Any, ClassVar, Self, Union, dataclass_transform, get_args, get_origin,
+                    get_type_hints)
 
 import attrs
 import pandas as pd
 from uncertainties import UFloat
 
-from .result_keys import is_named_tuple
+from .result_keys import is_named_tuple, make_key
 from .result_markers import MARKER_KEY, SCALAR_TYPES, Column, ColumnMarker, Marker, array_column, column
 from .result_units import quantity_type_for_hint
 
@@ -64,6 +65,48 @@ class TaskResult:
                         for name, marker in self._markers.items()))
 
     __hash__ = None
+
+    @classmethod
+    def from_dict(cls, values: Mapping[str, Any], *, key: tuple | None = None,
+                  key_fields: Sequence[str] | None = None, ignore_extra: bool = False) -> Self:
+        """
+        Make a result from a dict of field values, matched by field name (not by column name).
+        Values are checked by the fields' markers, as by the constructor.
+        :param values: Mapping[str, Any]
+            The field values by field name; with `key_fields`, also the key's values. It is not
+            modified.
+        :param key: tuple | None
+            The result's key. Give exactly one of `key` and `key_fields`.
+        :param key_fields: Sequence[str] | None
+            The entries of `values` to make the key from, in the key's order. They go to the key
+            only, so none may be the name of a field.
+        :param ignore_extra: bool
+            Drop entries that match no field, instead of raising.
+        :return: TaskResult
+            A result of this class.
+        """
+        if (key is None) == (key_fields is None):
+            raise TypeError("from_dict needs exactly one of key= and key_fields=")
+        fields = {field.name: field for field in attrs.fields(cls) if field.name != "key"}
+        entries = dict(values)
+        if key_fields is not None:
+            for name in key_fields:
+                if name in fields:
+                    raise TypeError(f"'{name}' is both a key field and a field of {cls.__name__}")
+            missing_key = [name for name in key_fields if name not in entries]
+            if missing_key:
+                raise KeyError(f"No entries for the key fields {missing_key}")
+            key = make_key({name: entries.pop(name) for name in key_fields})
+
+        extra = [name for name in entries if name not in fields]
+        if extra and not ignore_extra:
+            raise TypeError(f"{cls.__name__} has no fields {extra}; its fields are {list(fields)}")
+        missing = [name for name, field in fields.items()
+                   if name not in entries and field.default is attrs.NOTHING]
+        if missing:
+            raise TypeError(f"{cls.__name__}.from_dict: missing required fields {missing}")
+        kwargs = {fields[name].alias: value for name, value in entries.items() if name in fields}
+        return cls(key=key, **kwargs)
 
 
 @dataclass_transform(kw_only_default=True, frozen_default=True, eq_default=False,
