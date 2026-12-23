@@ -178,18 +178,33 @@ class Marker(Protocol):
     target: str | None
     def validate(self, value) -> None                    # when a TaskResult is created
     def collect(self, keys: list, values: list) -> Any   # at freeze(): this field's piece of its target
-    def concat(self, a: Any, b: Any) -> Any              # joining two AggregateTaskResults
+    def concat(self, a: Any, b: Any) -> Any              # concatenating AggregateTaskResults
 ```
 
 - Column markers add a column to a DataFrame shared with other fields; every other marker owns
-  its whole target.
+  its whole target. Column markers have `collect(field_name, values)`, which returns their
+  columns by name, and no `concat`: the shared DataFrames are concatenated whole, with
+  `pd.concat`. Only markers that own their target need `concat`.
 - Custom combination rules: a class may map a type to a rule for its unmarked fields of that
   type (`type_rules = {MyThing: MyThingRule()}`), or a field may carry a custom marker directly.
   The unknown-type error is raised only when neither applies.
 - Markers also carry unit and description, which end up in the DataFrame or Dataset for the
   container module to write. Each marker's `validate()` checks a field's value when a result is
   created: its type and, for array markers, declared dims. Units are only recorded for now, not
-  checked (see open question 3).
+  checked (see open question 3), except for quantities below.
+- Quantities and uncertainties in a `Column` follow the field's annotation, read when the class is
+  defined:
+  - A quantity annotation (`pint.Quantity`, `pint.Quantity[UFloat]`) needs a `unit=` on the
+    marker. Values in any unit that converts to it are accepted; at freeze their magnitudes are
+    converted to it and stored as floats, in one column. A plain value in a quantity field, and a
+    quantity in a field not annotated as one, are errors.
+  - An uncertainty annotation (`UFloat`, `pint.Quantity[UFloat]`) writes two float columns,
+    `<column>` and `<column>_err`, of nominal values and standard deviations. Correlations between
+    values are not kept. A union that mixes values with and without an uncertainty
+    (`float | UFloat`) is an error, and so is one that mixes quantities with other values.
+  - Quantity libraries are handled through a small `QuantityType` interface
+    (`experimental/result_units.py`); pint is the only one so far, and another library, such as
+    `astropy.units`, is added as one more entry in `QUANTITY_TYPES`.
 - Target defaults: column markers go to one default DataFrame; `DataArrayVar`, `DataTreeVar` and
   `ImageVar` default to one target per field, named after the field.
 - Name checks when the class is defined: each (target, column) pair is unique, and a DataFrame
@@ -243,7 +258,12 @@ keeps the key `MultiIndex` for this target alongside the bundle, aligned with it
   attributes cannot hold, until an encoding is needed.
 - Names are rendered by one small function (`str()` of each value), so the format can change
   later without affecting anything that selects by key.
-- Joining two aggregates (lazy batches) builds a new one with each marker's `concat`.
+- `AggregateTaskResult.concat([agg1, agg2, ...])` concatenates aggregates (lazy batches) in one
+  step, like `pd.concat`, rather than joining them two at a time, which would copy the columns
+  built up so far once per batch.
+- Freezing an empty collector gives empty targets: DataFrames with the right columns, and empty
+  Datasets and DataTrees. Its key type is unknown, so the DataFrames have one unnamed index level,
+  and `concat` skips empty aggregates.
 - `params`, `upstream` and `timestamp` belong to the aggregate (once per flow node), not to each
   `TaskResult`.
 - DataFrame targets have the key as a `MultiIndex` (`pd.MultiIndex.from_tuples(keys,
@@ -315,7 +335,9 @@ keeps the key `MultiIndex` for this target alongside the bundle, aligned with it
 3. **Checking units.** A facility for checking that a field's value has the units its marker
    declares is needed, but it must not depend on pint alone: many tasks may want to use
    `astropy.units`. A more general facility is needed later, one that translates units and
-   dimensions between libraries. Until then markers record their `unit` without checking it.
+   dimensions between libraries. Until then markers record their `unit` without checking it,
+   except that a `Column` of quantities converts each value to its `unit`, through the library of
+   the value (see 3.2).
 
 ## 5. Implementation steps
 
@@ -328,7 +350,7 @@ not change until step 9.
 3. Marker interface with `Column` and `ArrayColumn` (`target=`, `column_name=`), the
    unknown-type error and class-level `type_rules`.
 4. `TaskResultCollector` and `AggregateTaskResult` with DataFrame targets and the key
-   `MultiIndex`; joining aggregates.
+   `MultiIndex`; concatenating aggregates; quantity and uncertainty columns.
 5. `from_dict()`.
 6. `ImageVar`.
 7. `DataArrayVar` and `DataTreeVar`, with key names and key `attrs`.
