@@ -179,14 +179,18 @@ Every marker, built-in or custom, follows one small interface:
 class Marker(Protocol):
     target: str | None
     def validate(self, value) -> None                    # when a TaskResult is created
-    def collect(self, keys: list, values: list) -> Any   # at freeze(): this field's piece of its target
-    def concat(self, a: Any, b: Any) -> Any              # concatenating AggregateTaskResults
+    def collect(self, field_name, values: list) -> Any   # at freeze(): this field's piece of its target
+    def concat(self, field_name, targets: list) -> Any   # concatenating AggregateTaskResults
 ```
 
 - Column markers add a column to a DataFrame shared with other fields; every other marker owns
   its whole target. Column markers have `collect(field_name, values)`, which returns their
   columns by name, and no `concat`: the shared DataFrames are concatenated whole, with
-  `pd.concat`. Only markers that own their target need `concat`.
+  `pd.concat`. Only markers that own their target (subclasses of `TargetMarker`) need `concat`,
+  which takes the targets of all the aggregates at once.
+- Every target holds one entry per result, in the same order, so the aggregate keeps a single
+  key `MultiIndex`, `agg.key_index`, for all of them. DataFrames use it as their index, entry
+  *i* of any other target belongs to `key_index[i]`, and `collect` needs no keys.
 - Custom combination rules: a class may map a type to a rule for its unmarked fields of that
   type (`type_rules = {MyThing: MyThingRule()}`), or a field may carry a custom marker directly.
   The unknown-type error is raised only when neither applies.
@@ -221,9 +225,15 @@ fp:   Annotated[FocalPlaneImage, ImageVar(bundle=FPImageBundle)]
 ```
 
 The marker uses only two things on the bundle class: `isinstance(value, bundle.image_class)` to
-validate and `bundle(values)` to collect. It never refers to `DetImage` itself. The aggregate
-keeps the key `MultiIndex` for this target alongside the bundle, aligned with its positions, so
-`ImageBundle` does not need to know about keys.
+validate and `bundle(values)` to collect. It never refers to `DetImage` itself. Image *i* of the
+bundle belongs to the aggregate's `key_index[i]`, so `ImageBundle` does not need to know about
+keys.
+
+An image field may be `None`, e.g. for diagnostic images, but then in every result or in none.
+The target is then absent: it is still listed in `agg.targets`, so the targets depend only on the
+class, and `agg["diag"]` gives `None`. A mixture is an error at freeze, and so is concatenating
+aggregates where the target is present in some and absent in others. An empty aggregate has an
+empty bundle. `None` is accepted whether or not the annotation says `| None`, as for `Column`.
 
 ### 3.4 Keys
 
