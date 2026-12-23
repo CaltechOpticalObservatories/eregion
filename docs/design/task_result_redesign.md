@@ -4,8 +4,10 @@ orphan: true
 
 # TaskResult redesign
 
-Status: design discussion, nothing implemented yet. This page records what has been
-decided so far, what is only proposed, and what is still open. Tasks are migrated to the
+Status: steps 1 to 8 of section 5 are implemented in `eregion.experimental`, on stacked
+branches `trr-01-…` to `trr-08-…`; step 9 (flow runner) is next. Existing tasks do not use the
+new classes yet. This page records what has been decided so far, what is only proposed, and what
+is still open. Tasks are migrated to the
 new design by hand, one at a time, so every step below is meant to be small enough to
 review line by line.
 
@@ -413,17 +415,18 @@ empty bundle. `None` is accepted whether or not the annotation says `| None`, as
 Each step adds new code alongside the old and is reviewed on its own. Existing behaviour does
 not change until step 9.
 
-1. Key helpers: build and cache NamedTuple types, `extend_key()`. No new dependencies.
-2. Experimental module: `ExperimentalWarning`, the `TaskResult` base and the `@task_result`
+1. Done (`trr-01-experimental-keys`). Key helpers: build and cache NamedTuple types,
+   `extend_key()`. No new dependencies.
+2. Done (`trr-02-taskresult-base`). Experimental module: `ExperimentalWarning`, the `TaskResult` base and the `@task_result`
    decorator; adds `attrs` to `pyproject.toml` and the pytest warning filter.
-3. Marker interface with `Column` and `ArrayColumn` (`target=`, `column_name=`), the
+3. Done (`trr-03-markers`). Marker interface with `Column` and `ArrayColumn` (`target=`, `column_name=`), the
    unknown-type error and class-level `type_rules`.
-4. `TaskResultCollector` and `AggregateTaskResult` with DataFrame targets and the key
+4. Done (`trr-04-collector`). `TaskResultCollector` and `AggregateTaskResult` with DataFrame targets and the key
    `MultiIndex`; concatenating aggregates; quantity and uncertainty columns.
-5. `from_dict()`.
-6. `ImageVar`.
-7. `DataArrayVar` and `DataTreeVar`, with key names and key `attrs`.
-8. Opt-in `key_from`.
+5. Done (`trr-05-from-dict`). `from_dict()`.
+6. Done (`trr-06-imagevar`). `ImageVar`.
+7. Done (`trr-07-xarray`). `DataArrayVar` and `DataTreeVar`, with key names and key `attrs`.
+8. Done (`trr-08-key-from`). Opt-in `key_from`.
 9. Flow runner support for the new classes, kept to a minimal diff; the generic parameter on
    `AggregateTaskResult` if task signatures need it (see 3.6).
 10. `ImageCreator` attaches a key to each image.
@@ -431,3 +434,32 @@ not change until step 9.
     others one at a time.
 
 The binary container module (writing DataFrames and Datasets to FITS) is separate work.
+
+### 5.1 Follow-ups
+
+Smaller things noticed along the way, not yet done. Those already described above are only
+pointed to.
+
+- Unit strings: parse them when the class is defined, and record their library (open question 3).
+- The `KeyError` for an unknown target does not name the result class (3.6).
+- `DataArrayVar` could accept a plain `ndarray` with the marker's `dims`, as an opt-in (3.5).
+- The error for an `ArrayColumn` given a list could suggest `np.asarray(value, dtype=...)`.
+- Scalar coordinates that differ between `DataArrayVar` results fail with "the arrays do not
+  share one grid", which misdescribes them; whether they should be an error, dropped, or moved to
+  `attrs` needs deciding once real tasks use `DataArrayVar`.
+- The decorator could check that an `ImageVar` field's annotation is the bundle's `image_class`.
+- Complex key values are accepted, but netCDF attributes may not hold them; xarray targets reject
+  `None` and `bool` key values for that reason, and may need to reject complex ones once the
+  container module writes files.
+- Forward references: `_find_markers` evaluates every annotation with `typing.get_type_hints`, so
+  a field annotated with a class defined later in its module raises `NameError` when the class is
+  decorated (Python 3.13 and 3.14).
+- `key_from` must be assigned without an annotation; `key_from: tuple = (...)` would make it an
+  attrs field. Documented, not enforced.
+- Targets are handed out as they are stored: DataFrames, bundles, Datasets and DataTrees can be
+  changed in place through `agg[...]`.
+- Two `UFloat`s with equal values, made separately, are not equal, so neither are results holding
+  them. This predates the redesign.
+- Python 3.14: `pyproject.toml` caps `requires-python` below 3.14, a limit that predates the
+  redesign. The experimental tests pass on Python 3.14.10; lifting the cap is separate work off
+  `main`.
