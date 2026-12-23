@@ -257,6 +257,10 @@ empty bundle. `None` is accepted whether or not the annotation says `| None`, as
     `df.index.get_level_values("det_id")` or `df.reset_index()` to get them as columns.
   - `from_dict` takes neither `key=` nor `key_fields=` for such a class.
   - A subclass inherits `key_from` and may change it, but cannot turn it off.
+  - The decorator makes `key` optional for such a class with attrs' `field_transformer` hook,
+    not by editing the class's `__annotations__`: on Python 3.14 annotations are computed lazily
+    and that dict is only a cache, which `annotationlib` bypasses. Type checkers still see `key`
+    as required for these classes.
 
 ### 3.5 Collector and aggregate
 
