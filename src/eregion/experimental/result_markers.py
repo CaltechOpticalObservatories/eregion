@@ -22,7 +22,9 @@ MARKER_KEY = "eregion_marker"
 # Name of the DataFrame that column markers write to when they name no target
 DEFAULT_TABLE = "table"
 
-# Types whose fields are a Column when they carry no marker
+# Types whose fields are a Column when they carry no marker.
+# Known problem: naming pint.Quantity here ties the markers to pint, which the design must not
+# do. To be fixed in a later step, which handles quantities through a library-independent interface.
 SCALAR_TYPES = (int, float, complex, str, bool, np.generic, pint.Quantity, UFloat)
 
 
