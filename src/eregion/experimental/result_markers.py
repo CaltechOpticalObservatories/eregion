@@ -93,6 +93,7 @@ class ColumnMarker(Marker):
         """:return: list[str], names of all the columns this marker writes for the field `field_name`."""
         return [self.column(field_name)]
 
+    @abstractmethod
     def collect(self, field_name: str, values: list) -> dict[str, Any]:
         """
         Build this marker's columns from the values of one field, one value per TaskResult.
@@ -103,7 +104,6 @@ class ColumnMarker(Marker):
         :return: dict[str, Any]
             Each column's values, as an array or list, by name, in the order of `columns`.
         """
-        raise NotImplementedError
 
 
 @attrs.frozen(kw_only=True)

@@ -3,7 +3,7 @@ import pint
 import pytest
 from uncertainties import UFloat, ufloat
 
-from eregion.experimental.result_units import (PintQuantityType, quantity_type_for_hint,
+from eregion.experimental.result_units import (PintQuantityType, QuantityType, quantity_type_for_hint,
                                                quantity_type_for_value)
 
 ureg = pint.get_application_registry()
@@ -44,3 +44,14 @@ def test_uncertain_magnitudes_are_converted():
     converted = PINT.magnitude_in(ureg.Quantity(ufloat(2.0, 0.1), "s"), "ms")
 
     assert (converted.nominal_value, converted.std_dev) == pytest.approx((2000.0, 100.0))
+
+
+def test_quantity_type_must_implement_every_method():
+    class OnlyMatches(QuantityType):
+        cls = object
+
+        def matches(self, hint):
+            return False
+
+    with pytest.raises(TypeError, match="abstract methods"):
+        OnlyMatches()

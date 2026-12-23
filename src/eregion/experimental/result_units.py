@@ -6,12 +6,13 @@ string that each value's own library converts to. Only pint is supported so far;
 such as astropy.units, is supported by adding an entry to `QUANTITY_TYPES`. See the design notes in
 docs/design/task_result_redesign.md.
 """
+from abc import ABC, abstractmethod
 from typing import Any, get_args, get_origin
 
 import pint
 
 
-class QuantityType:
+class QuantityType(ABC):
     """
     How markers handle the quantities of one units library.
 
@@ -20,6 +21,7 @@ class QuantityType:
     """
     cls: type
 
+    @abstractmethod
     def matches(self, hint: Any) -> bool:
         """
         Whether a field annotation, without Annotated and None, is one of this library's quantities.
@@ -27,8 +29,8 @@ class QuantityType:
             The annotation, e.g. ``pint.Quantity[UFloat]``.
         :return: bool
         """
-        raise NotImplementedError
 
+    @abstractmethod
     def magnitude_hint(self, hint: Any) -> Any:
         """
         The annotation of the magnitudes of a quantity annotation, e.g. ``UFloat`` for
@@ -37,19 +39,18 @@ class QuantityType:
             An annotation for which `matches` is true.
         :return: Any
         """
-        raise NotImplementedError
 
+    @abstractmethod
     def magnitude(self, value: Any) -> Any:
         """:return: Any, the magnitude of a quantity, in its own unit."""
-        raise NotImplementedError
 
+    @abstractmethod
     def is_compatible(self, value: Any, unit: str) -> bool:
         """:return: bool, whether a quantity can be converted to `unit`."""
-        raise NotImplementedError
 
+    @abstractmethod
     def magnitude_in(self, value: Any, unit: str) -> Any:
         """:return: Any, the magnitude of a quantity converted to `unit`."""
-        raise NotImplementedError
 
 
 class PintQuantityType(QuantityType):

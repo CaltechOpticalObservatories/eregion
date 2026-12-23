@@ -7,7 +7,8 @@ import pytest
 from uncertainties import UFloat, ufloat
 
 from eregion.experimental.result_keys import make_key
-from eregion.experimental.result_markers import ArrayColumn, Column, Marker, array_column, column
+from eregion.experimental.result_markers import (ArrayColumn, Column, ColumnMarker, Marker, array_column,
+                                                 column)
 from eregion.experimental.result_units import PintQuantityType
 from eregion.experimental.results import TaskResult, task_result
 
@@ -283,3 +284,13 @@ def test_array_column_collect_keeps_the_original_arrays():
     cells = ArrayColumn().collect("resid", arrays)["resid"]
 
     assert cells[0] is arrays[0] and cells[1] is arrays[1]
+
+
+def test_column_marker_without_collect_cannot_be_created():
+    @attrs.frozen(kw_only=True)
+    class NoCollect(ColumnMarker):
+        def validate(self, name, value):
+            pass
+
+    with pytest.raises(TypeError, match="abstract method 'collect'"):
+        NoCollect()
