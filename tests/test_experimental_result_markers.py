@@ -2,10 +2,13 @@ from typing import Annotated
 
 import attrs
 import numpy as np
+import pint
 import pytest
+from uncertainties import UFloat, ufloat
 
 from eregion.experimental.result_keys import make_key
 from eregion.experimental.result_markers import ArrayColumn, Column, Marker, array_column, column
+from eregion.experimental.result_units import PintQuantityType
 from eregion.experimental.results import TaskResult, task_result
 
 KEY = make_key({"det_id": "A", "output": 1})
@@ -166,3 +169,117 @@ def test_marker_without_validate_cannot_be_created():
 
     with pytest.raises(TypeError, match="abstract method 'validate'"):
         NoValidate()
+
+
+ureg = pint.get_application_registry()
+
+
+@task_result
+class GainRow(TaskResult):
+    gain: UFloat
+    exptime: pint.Quantity = column(unit="ms")
+    signal: pint.Quantity[UFloat] | None = column(unit="s", default=None)
+
+
+def make_gain_row(**overrides):
+    values = dict(key=KEY, gain=ufloat(1.5, 0.1), exptime=ureg.Quantity(30.0, "s"))
+    return GainRow(**(values | overrides))
+
+
+def test_annotation_sets_quantity_and_uncertainty():
+    markers = GainRow._markers
+
+    assert (markers["gain"].quantity, markers["gain"].uncertain) == (None, True)
+    assert isinstance(markers["exptime"].quantity, PintQuantityType)
+    assert not markers["exptime"].uncertain
+    assert isinstance(markers["signal"].quantity, PintQuantityType)
+    assert markers["signal"].uncertain
+
+
+def test_uncertain_column_writes_an_err_column():
+    assert GainRow._markers["gain"].columns("gain") == ["gain", "gain_err"]
+    assert GainRow._markers["exptime"].columns("exptime") == ["exptime"]
+
+
+def test_quantity_without_unit_is_an_error():
+    with pytest.raises(TypeError, match="needs a unit"):
+        @task_result
+        class Row(TaskResult):
+            exptime: pint.Quantity
+
+
+@pytest.mark.parametrize("annotation", [float | UFloat, pint.Quantity[float] | pint.Quantity[UFloat]])
+def test_mixing_values_with_and_without_uncertainty_is_an_error(annotation):
+    with pytest.raises(TypeError, match="with and without an uncertainty"):
+        @task_result
+        class Row(TaskResult):
+            value: annotation = column(unit="s")
+
+
+def test_mixing_quantities_with_other_values_is_an_error():
+    with pytest.raises(TypeError, match="mixes quantities with other values"):
+        @task_result
+        class Row(TaskResult):
+            value: float | pint.Quantity = column(unit="s")
+
+
+def test_uncertain_err_column_clash_is_an_error():
+    with pytest.raises(TypeError, match="both write column 'gain_err'"):
+        @task_result
+        class Row(TaskResult):
+            gain: UFloat
+            gain_err: float
+
+
+def test_quantity_in_other_units_is_accepted():
+    assert make_gain_row(exptime=ureg.Quantity(2.0, "min")).exptime == ureg.Quantity(2.0, "min")
+
+
+def test_quantity_with_wrong_dimensions_is_rejected():
+    with pytest.raises(ValueError, match="'exptime' must have units that convert to 'ms'"):
+        make_gain_row(exptime=ureg.Quantity(2.0, "m"))
+
+
+def test_plain_value_in_quantity_field_is_rejected():
+    with pytest.raises(TypeError, match="'exptime' is a Column of Quantity"):
+        make_gain_row(exptime=30.0)
+
+
+def test_quantity_in_plain_field_is_rejected():
+    with pytest.raises(TypeError, match="'mean' is not annotated as a quantity"):
+        make_row(mean=ureg.Quantity(100.0, "s"))
+
+
+def test_value_without_uncertainty_in_uncertain_field_is_rejected():
+    with pytest.raises(TypeError, match="'gain' must hold a value with an uncertainty"):
+        make_gain_row(gain=1.5)
+    with pytest.raises(TypeError, match="'signal' must hold a value with an uncertainty"):
+        make_gain_row(signal=ureg.Quantity(2.0, "s"))
+
+
+def test_value_with_uncertainty_in_plain_field_is_rejected():
+    with pytest.raises(TypeError, match="'mean' cannot hold a value with an uncertainty"):
+        make_row(mean=ufloat(100.0, 1.0))
+
+
+def test_column_collect_converts_quantities_and_splits_uncertainties():
+    rows = [make_gain_row(exptime=ureg.Quantity(2.0, "min"), signal=ureg.Quantity(ufloat(2.0, 0.1), "ms")),
+            make_gain_row(gain=ufloat(2.5, 0.2))]
+    markers = GainRow._markers
+
+    def collected(name):
+        return markers[name].collect(name, [getattr(row, name) for row in rows])
+
+    np.testing.assert_allclose(collected("exptime")["exptime"], [120000.0, 30000.0])
+    np.testing.assert_allclose(collected("gain")["gain"], [1.5, 2.5])
+    np.testing.assert_allclose(collected("gain")["gain_err"], [0.1, 0.2])
+    np.testing.assert_allclose(collected("signal")["signal"], [0.002, np.nan])
+    np.testing.assert_allclose(collected("signal")["signal_err"], [0.0001, np.nan])
+
+
+def test_array_column_collect_keeps_the_original_arrays():
+    arrays = [np.zeros(3), np.ones(5)]
+
+    cells = ArrayColumn().collect("resid", arrays)["resid"]
+
+    assert cells[0] is arrays[0] and cells[1] is arrays[1]

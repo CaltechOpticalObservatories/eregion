@@ -11,9 +11,11 @@ import types
 from typing import Annotated, Any, ClassVar, Union, dataclass_transform, get_args, get_origin, get_type_hints
 
 import attrs
+from uncertainties import UFloat
 
 from .result_keys import is_named_tuple
 from .result_markers import MARKER_KEY, SCALAR_TYPES, Column, ColumnMarker, Marker, array_column, column
+from .result_units import quantity_type_for_hint
 
 
 def _check_key(instance: Any, attribute: attrs.Attribute, value: Any) -> None:
@@ -81,22 +83,29 @@ def task_result[T: TaskResult](cls: type[T]) -> type[T]:
 def _find_markers(cls: type[TaskResult]) -> dict[str, Marker]:
     """
     Find the marker of every field of a decorated TaskResult class, and check that no two column
-    markers write the same column.
+    markers write the same column. A `Column` gets its quantity type and uncertainty from the
+    field's annotation.
     :return: dict[str, Marker]
         Each field's marker, by field name; the key is not included.
     """
     hints = get_type_hints(cls, include_extras=True)
-    markers = {field.name: _field_marker(cls, field, hints[field.name])
-               for field in attrs.fields(cls) if field.name != "key"}
+    markers = {}
+    for field in attrs.fields(cls):
+        if field.name != "key":
+            marker = _field_marker(cls, field, hints[field.name])
+            if isinstance(marker, Column):
+                marker = _column_for_annotation(f"{cls.__name__}.{field.name}", marker, hints[field.name])
+            markers[field.name] = marker
 
     columns = {}
     for name, marker in markers.items():
         if isinstance(marker, ColumnMarker):
-            place = (marker.table(), marker.column(name))
-            if place in columns:
-                raise TypeError(f"{cls.__name__}: fields '{columns[place]}' and '{name}' both write "
-                                f"column '{place[1]}' of table '{place[0]}'")
-            columns[place] = name
+            for column_name in marker.columns(name):
+                place = (marker.table(), column_name)
+                if place in columns:
+                    raise TypeError(f"{cls.__name__}: fields '{columns[place]}' and '{name}' both write "
+                                    f"column '{place[1]}' of table '{place[0]}'")
+                columns[place] = name
     return markers
 
 
@@ -129,13 +138,44 @@ def _field_marker(cls: type[TaskResult], field: attrs.Attribute, hint: Any) -> M
                     f"an entry in {cls.__name__}.type_rules.")
 
 
-def _value_types(hint: Any) -> tuple:
+def _column_for_annotation(where: str, marker: Column, hint: Any) -> Column:
     """
-    The types a field's values may have: the annotation without Annotated, a union split into its
-    members, None left out. Anything that is not a class (e.g. list[float]) is returned as
-    `object`, so that it matches no scalar type or type rule.
+    Set a Column's quantity type and uncertainty from its field's annotation. A union must not mix
+    quantities with other values, nor values with and without an uncertainty; a quantity needs a
+    unit.
+    """
+    members = _hint_members(hint)
+    quantities = {quantity_type_for_hint(t) for t in members}
+    if len(quantities) > 1:
+        raise TypeError(f"{where} mixes quantities with other values in its annotation {hint!r}")
+    quantity = quantities.pop() if quantities else None
+    magnitudes = [quantity.magnitude_hint(t) if quantity else t for t in members]
+    uncertain = {isinstance(t, type) and issubclass(t, UFloat) for t in magnitudes}
+    if len(uncertain) > 1:
+        raise TypeError(f"{where} mixes values with and without an uncertainty in its annotation {hint!r}")
+    if quantity is not None and marker.unit is None:
+        raise TypeError(f"{where} holds quantities, so it needs a unit, e.g. column(unit=\"DN\")")
+    return attrs.evolve(marker, quantity=quantity, uncertain=bool(uncertain and uncertain.pop()))
+
+
+def _hint_members(hint: Any) -> tuple:
+    """
+    The annotations a field's values may have: the annotation without Annotated, a union split into
+    its members, None left out.
     """
     if get_origin(hint) is Annotated:
         hint = get_args(hint)[0]
     members = get_args(hint) if get_origin(hint) in (Union, types.UnionType) else (hint,)
-    return tuple(t if isinstance(t, type) else object for t in members if t is not type(None))
+    return tuple(t for t in members if t is not type(None))
+
+
+def _value_types(hint: Any) -> tuple:
+    """
+    The types a field's values may have, from `_hint_members`. A quantity annotation such as
+    ``pint.Quantity[UFloat]`` is returned as its quantity class; anything else that is not a class
+    (e.g. list[float]) is returned as `object`, so that it matches no scalar type or type rule.
+    """
+    def value_type(t: Any) -> type:
+        quantity = quantity_type_for_hint(t)
+        return t if isinstance(t, type) else quantity.cls if quantity else object
+    return tuple(value_type(t) for t in _hint_members(hint))
