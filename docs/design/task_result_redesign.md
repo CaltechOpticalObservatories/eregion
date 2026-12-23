@@ -164,7 +164,9 @@ from eregion.experimental.results import Column, ArrayColumn, DataArrayVar
   even if the two agree.
 - Scalar types that get the default `Column`: `int`, `float`, `str`, `bool`, pint quantities,
   uncertainties values, and their `| None` forms. Lists or tuples of numbers belong in an
-  `ArrayColumn` and are converted to an ndarray when the result is created.
+  `ArrayColumn`, but are not converted: the task passes a numpy array, with an explicit dtype,
+  and a list is an error. Converting would leave the dtype, and later the FITS column type, to
+  numpy's guess.
 - For `Annotated` markers in modules that use `from __future__ import annotations`, annotations
   are stored as strings; the decorator reads them with
   `typing.get_type_hints(cls, include_extras=True)`. Field functions need no such step.
@@ -285,10 +287,15 @@ keeps the key `MultiIndex` for this target alongside the bundle, aligned with it
 ### 3.7 `from_dict()`
 
 - `TaskResult.from_dict(d, key=...)` or `from_dict(d, key_fields=(...))`, which builds the key
-  from those entries of the dict.
+  from those entries of the dict, in that order. Exactly one of the two is given. Key entries go
+  to the key only, so a key field that is also the name of a field is an error (freezing would
+  reject that column anyway).
 - Strict by default: an entry that matches no field raises an error naming the entry and listing
-  the fields; `extra="ignore"` allows dicts that knowingly carry more. Missing entries fall back
-  to field defaults; a required field with no entry is an error.
+  the fields; `ignore_extra=True` allows dicts that knowingly carry more. Missing entries fall
+  back to field defaults; required fields with no entry are an error that names all of them.
+- Errors about the dict's entries are `TypeError`s, as for wrong arguments to a call; a missing
+  key entry is a `KeyError`. Values are not converted, and are checked by the fields' markers as
+  in the constructor.
 - Plain `TaskResult(key=k, **d)` still works when the names match exactly; `from_dict()` exists
   for key extraction and clearer errors.
 
