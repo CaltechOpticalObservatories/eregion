@@ -179,18 +179,19 @@ Every marker, built-in or custom, follows one small interface:
 class Marker(Protocol):
     target: str | None
     def validate(self, value) -> None                    # when a TaskResult is created
-    def collect(self, field_name, values: list) -> Any   # at freeze(): this field's piece of its target
+    def collect(self, field_name, keys, values) -> Any   # at freeze(): this field's piece of its target
     def concat(self, field_name, targets: list) -> Any   # concatenating AggregateTaskResults
 ```
 
 - Column markers add a column to a DataFrame shared with other fields; every other marker owns
   its whole target. Column markers have `collect(field_name, values)`, which returns their
-  columns by name, and no `concat`: the shared DataFrames are concatenated whole, with
+  columns by name and needs no keys, and no `concat`: the shared DataFrames are concatenated whole, with
   `pd.concat`. Only markers that own their target (subclasses of `TargetMarker`) need `concat`,
   which takes the targets of all the aggregates at once.
-- Every target holds one entry per result, in the same order, so the aggregate keeps a single
-  key `MultiIndex`, `agg.key_index`, for all of them. DataFrames use it as their index, entry
-  *i* of any other target belongs to `key_index[i]`, and `collect` needs no keys.
+- Every target holds one entry per result, so the aggregate keeps a single key `MultiIndex`,
+  `agg.key_index`, for all of them. DataFrames use it as their index, and image *i* of a bundle
+  belongs to `key_index[i]`. `DataArrayVar` and `DataTreeVar` entries are named after their keys,
+  so their `collect` is given the keys; a `DataTree` orders its leaves by path, not by result.
 - Custom combination rules: a class may map a type to a rule for its unmarked fields of that
   type (`type_rules = {MyThing: MyThingRule()}`), or a field may carry a custom marker directly.
   The unknown-type error is raised only when neither applies.
@@ -258,8 +259,26 @@ empty bundle. `None` is accepted whether or not the annotation says `| None`, as
   editing results whose data now belongs to a frozen aggregate.
 - `DataArrayVar` targets are assembled with `xr.merge(..., join="exact")`, so results whose
   dimension sizes or coordinates differ raise an error instead of being padded with NaN.
-- `DataArrayVar` and `DataTreeVar` targets also get a key `MultiIndex` mapping each key to its
-  variable or node name, so selecting by key never parses a name.
+  - `join="exact"` compares coordinates only where both arrays have them, so an array with no
+    coordinate on a dimension would silently take another's. A dimension must therefore have a
+    coordinate in every result or in none. Without coordinates, arrays are lined up by position,
+    which is right when they really are on one grid (e.g. master bias per output in its own pixel
+    frame). Arrays whose coordinates differ, e.g. outputs carrying their absolute detector
+    positions, are not on one grid and belong in a `DataTreeVar`, whose nodes are never aligned.
+  - Each variable is a shallow copy of the result's array, so data is shared but the key `attrs`
+    are not added to the result's own array. Merging uses `combine_attrs="override"`, which keeps
+    each variable's `attrs`; `"drop"` would drop those too.
+  - Scalar coordinates that differ between results (e.g. each array carrying its `exptime`) are a
+    merge conflict, and an error.
+- `DataTreeVar` holds a `DataArray`, stored as a variable named after the field, or a `Dataset`,
+  stored as the node's own (e.g. a reference light spectrum with wavelength and counts).
+- `agg.target_names("diff")` maps each key to its variable name or node path, as a `pd.Series`
+  indexed by `key_index`, so selecting by key never parses a name:
+  `agg["diff"][agg.target_names("diff").loc[("A", 1)]]`. The names are rendered from the keys,
+  not read from the target.
+- `DataArrayVar` and `DataTreeVar` may be `None` in every result or in none, as for `ImageVar`.
+  They accept only xarray objects: a plain `ndarray` is an error, so the task states its dims.
+  Accepting an `ndarray` with the marker's `dims` could be added later as an opt-in.
 - Key material in `attrs`: one attribute per key field (e.g. `key.det_id = "A"`,
   `key.output = 1`) plus `key_fields = ["det_id", "output", ...]` for their order. Storing each
   field separately keeps its type (an `int` comes back as an `int`); the key type is rebuilt from
