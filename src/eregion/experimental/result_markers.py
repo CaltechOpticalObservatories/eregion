@@ -9,8 +9,9 @@ A marker is attached to a field in either of two ways, which give the same resul
 A field of a scalar type with no marker is a `Column`. A `Column` annotated as a quantity, e.g.
 ``pint.Quantity``, needs a ``unit=`` and stores magnitudes in that unit; one annotated with an
 uncertainty, ``UFloat`` or ``pint.Quantity[UFloat]``, also writes a ``<column>_err`` column. An
-`ImageVar` gathers images into an image bundle of their own, and a `DataArrayVar` arrays into an
-xarray Dataset. See the design notes in docs/design/task_result_redesign.md.
+`ImageVar` gathers images into an image bundle of their own, a `DataArrayVar` arrays into an xarray
+Dataset, and a `DataTreeVar` arrays or Datasets into an xarray DataTree. See the design notes in
+docs/design/task_result_redesign.md.
 """
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar
@@ -393,6 +394,72 @@ def data_array_var(*, dims: tuple[str, ...] | None = None, target: str | None = 
     `attrs.field`.
     """
     marker = DataArrayVar(target=target, dims=dims, unit=unit, description=description)
+    return attrs.field(default=default, factory=factory, metadata={MARKER_KEY: marker})
+
+
+@attrs.frozen(kw_only=True)
+class DataTreeVar(TargetMarker):
+    """
+    An array or Dataset that may differ in shape between results, with its own coordinates (e.g.
+    a spectrum), gathered into an xarray DataTree with one node per TaskResult. A node's path has
+    one level per key field (e.g. '/A/1/30.0'); the path is only a label, and the key itself is in
+    the node's attrs (see `key_attrs`). Use `AggregateTaskResult.target_names` to find a key's node.
+
+    A DataArray is stored in its node as a variable named after the field; a Dataset is stored as
+    the node's own Dataset. Nodes are independent, so their coordinates are never compared. As for
+    `ImageVar`, the field may be None, but then in every result.
+
+    :param description: str | None
+        Description of the field, recorded as each node's ``description`` attribute.
+    """
+    kind: ClassVar[str] = "datatree"
+    description: str | None = None
+
+    def key_name(self, key: tuple) -> str:
+        """:return: str, path of the node for the result with this key."""
+        return "/" + "/".join(str(value) for value in key)
+
+    def validate(self, name: str, value: Any) -> None:
+        if value is not None and not isinstance(value, (xr.DataArray, xr.Dataset)):
+            raise TypeError(f"'{name}' is a DataTreeVar, so it must hold an xarray DataArray or Dataset, "
+                            f"got {type(value).__name__}")
+
+    def collect(self, field_name: str, keys: list[tuple], values: list) -> Any:
+        if not self._all_present(field_name, values, "an array"):
+            return None
+        _check_key_values(field_name, keys, allow_empty=False)
+        paths = [self.key_name(key) for key in keys]
+        _check_unique_names(field_name, keys, paths)
+        extra = {} if self.description is None else {"description": self.description}
+        nodes = {}
+        for key, path, value in zip(keys, paths, values):
+            # Both share the value's data but not its attrs, so the result is unchanged
+            if isinstance(value, xr.DataArray):
+                node = value.to_dataset(name=field_name)
+            else:
+                node = value.copy(deep=False)
+            node.attrs = {**node.attrs, **key_attrs(key), **extra}
+            nodes[path] = node
+        return xr.DataTree.from_dict(nodes)
+
+    def concat(self, field_name: str, targets: list) -> Any:
+        if not self._all_targets_present(field_name, targets, "arrays"):
+            return None
+        leaves = [{leaf.path: leaf.to_dataset(inherit=False) for leaf in tree.leaves} for tree in targets]
+        _check_names_in_one_target(field_name, [list(tree_leaves) for tree_leaves in leaves])
+        nodes = {path: node for tree_leaves in leaves for path, node in tree_leaves.items()}
+        return xr.DataTree.from_dict(nodes)
+
+
+def data_tree_var(*, target: str | None = None, description: str | None = None, default: Any = attrs.NOTHING,
+                  factory: Any = None) -> Any:
+    """
+    Declare a field as a `DataTreeVar`, e.g. ``spectrum: xr.Dataset = data_tree_var()``.
+
+    The marker arguments are those of `DataTreeVar`; `default` and `factory` are those of
+    `attrs.field`.
+    """
+    marker = DataTreeVar(target=target, description=description)
     return attrs.field(default=default, factory=factory, metadata={MARKER_KEY: marker})
 
 
