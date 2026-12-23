@@ -19,8 +19,9 @@ import pandas as pd
 from uncertainties import UFloat
 
 from .result_keys import is_named_tuple, make_key
-from .result_markers import (MARKER_KEY, SCALAR_TYPES, Column, ColumnMarker, Marker, TargetMarker,
-                             array_column, column, data_array_var, data_tree_var, image_var)
+from .result_markers import (MARKER_KEY, SCALAR_TYPES, Column, ColumnMarker, DataArrayVar, DataTreeVar,
+                             Marker, TargetMarker, array_column, column, data_array_var, data_tree_var,
+                             image_var)
 from .result_units import quantity_type_for_hint
 
 
@@ -403,6 +404,23 @@ class AggregateTaskResult:
         """:return: dict[str, str], each target's name and kind, e.g. {"ptc": "dataframe"}."""
         owners = _target_owners(self.result_class)
         return {name: owners[name][1].kind if name in owners else "dataframe" for name in self._data}
+
+    def target_names(self, name: str) -> pd.Series:
+        """
+        The variable name or node path of each result in an xarray target, so that a key's entry
+        is found without parsing names, e.g. ``agg["diff"][agg.target_names("diff").loc[("A", 1)]]``.
+        :param name: str
+            Name of a target written by a `DataArrayVar` or `DataTreeVar`.
+        :return: pd.Series
+            The names, indexed by `key_index`.
+        """
+        self[name]  # an unknown target is a KeyError, as for []
+        owners = _target_owners(self.result_class)
+        marker = owners[name][1] if name in owners else None
+        if not isinstance(marker, (DataArrayVar, DataTreeVar)):
+            raise TypeError(f"target '{name}' is a {self.targets[name]}; only xarray targets have names "
+                            f"for their entries")
+        return pd.Series([marker.key_name(key) for key in self.key_index], index=self.key_index, dtype=object)
 
     def __getitem__(self, name: str) -> Any:
         try:
