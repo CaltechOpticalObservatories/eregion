@@ -203,6 +203,12 @@ def test_key_from_rejects_a_key_argument():
         keyed_row(key=KEY)
 
 
+def test_key_from_leaves_the_class_annotations_alone():
+    # Python 3.14 computes annotations lazily, so the decorator must not edit them
+    assert "key" not in KeyedRow.__annotations__
+    assert attrs.fields(KeyedRow).key.default is None
+
+
 def test_key_from_fields_have_no_markers():
     assert list(KeyedRow._markers) == ["mean"]
 

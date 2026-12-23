@@ -159,13 +159,19 @@ def task_result[T: TaskResult](cls: type[T]) -> type[T]:
     if cls.key_from is None and any(base.key_from is not None for base in cls.__mro__[1:]
                                     if issubclass(base, TaskResult)):
         raise TypeError(f"{cls.__name__} cannot turn off key_from, which a base class sets")
-    if cls.key_from is not None:
-        # The key is built from fields, so it is no longer a required constructor argument
-        cls.__annotations__["key"] = tuple | None
-        cls.key = attrs.field(default=None)
-    result_cls = attrs.define(cls, kw_only=True, frozen=True, eq=False)
+    transformer = _optional_key if cls.key_from is not None else None
+    result_cls = attrs.define(cls, kw_only=True, frozen=True, eq=False, field_transformer=transformer)
     result_cls._markers = _find_markers(result_cls)
     return result_cls
+
+
+def _optional_key(cls: type, fields: list[attrs.Attribute]) -> list[attrs.Attribute]:
+    """
+    attrs field transformer for a class with `key_from`: the key is built from fields in
+    `__attrs_post_init__`, so it is no longer a required constructor argument, and its validator is
+    dropped (the built key is a NamedTuple by construction).
+    """
+    return [field.evolve(default=None, validator=None) if field.name == "key" else field for field in fields]
 
 
 def _find_markers(cls: type[TaskResult]) -> dict[str, Marker]:
