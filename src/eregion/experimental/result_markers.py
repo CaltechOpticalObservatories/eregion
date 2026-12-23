@@ -221,6 +221,7 @@ class TargetMarker(Marker):
         """:return: str, name of the target this marker writes for the field `field_name`."""
         return self.target or field_name
 
+    @abstractmethod
     def collect(self, field_name: str, values: list) -> Any:
         """
         Build this marker's target from the values of one field, one value per TaskResult.
@@ -231,8 +232,8 @@ class TargetMarker(Marker):
         :return: Any
             The target, or None if it is absent.
         """
-        raise NotImplementedError
 
+    @abstractmethod
     def concat(self, field_name: str, targets: list) -> Any:
         """
         Concatenate the targets this marker built for several non-empty aggregates, in order.
@@ -243,7 +244,6 @@ class TargetMarker(Marker):
         :return: Any
             The combined target, or None if it is absent.
         """
-        raise NotImplementedError
 
 
 @attrs.frozen(kw_only=True)

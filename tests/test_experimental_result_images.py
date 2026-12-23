@@ -1,12 +1,13 @@
 from typing import Annotated
 
+import attrs
 import numpy as np
 import pytest
 
 from eregion.datamodels import DetImage, ImageBundle
 from eregion.datamodels.focalplaneimage import FPImageBundle
 from eregion.experimental.result_keys import make_key
-from eregion.experimental.result_markers import ImageVar, column, image_var
+from eregion.experimental.result_markers import ImageVar, TargetMarker, column, image_var
 from eregion.experimental.results import AggregateTaskResult, TaskResult, TaskResultCollector, task_result
 
 
@@ -165,3 +166,15 @@ def test_concat_skips_empty_aggregates_with_images():
 
     assert len(agg["data"]) == 1
     assert agg["diagnostics"] is None
+
+
+def test_target_marker_without_collect_and_concat_cannot_be_created():
+    @attrs.frozen(kw_only=True)
+    class NoCollect(TargetMarker):
+        kind = "things"
+
+        def validate(self, name, value):
+            pass
+
+    with pytest.raises(TypeError, match="abstract methods 'collect', 'concat'"):
+        NoCollect()
