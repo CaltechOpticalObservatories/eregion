@@ -293,6 +293,17 @@ empty bundle. `None` is accepted whether or not the annotation says `| None`, as
   `flow.node.ptc('det_id == "A"')` filters it with `DataFrame.query`, which can refer to
   `MultiIndex` level names.
 - The dry run lists a node's targets from its markers without running anything.
+- Where an aggregate came from is told at runtime by `agg.result_class`, which its repr shows
+  (`AggregateTaskResult(PTCRow, 3 results, targets=[...])`) and its errors name.
+  - `AggregateTaskResult` (and `TaskResultCollector`) may become generic on the result class,
+    `AggregateTaskResult[PTCRow]`, when the flow runner (step 9) needs task signatures annotated.
+    This is for readers and type checkers only: it does not type `agg["ptc"]`, and nothing
+    records the parameter at runtime.
+  - No dynamic subclasses per result class (e.g. `AggregatedPTCRow`): they would need their own
+    pickling support, as the key types do, could clash by name or identity across modules and
+    reloads, and would be invisible to IDEs, type checkers and the API docs, for little more than
+    a class name in tracebacks.
+  - Follow-up: the `KeyError` for an unknown target does not yet name the result class.
 
 ### 3.7 `from_dict()`
 
@@ -379,7 +390,8 @@ not change until step 9.
 6. `ImageVar`.
 7. `DataArrayVar` and `DataTreeVar`, with key names and key `attrs`.
 8. Opt-in `key_from`.
-9. Flow runner support for the new classes, kept to a minimal diff.
+9. Flow runner support for the new classes, kept to a minimal diff; the generic parameter on
+   `AggregateTaskResult` if task signatures need it (see 3.6).
 10. `ImageCreator` attaches a key to each image.
 11. Migrate the first task (`NoisePSD`, whose `AtomicNoiseResult` is already close), then the
     others one at a time.
