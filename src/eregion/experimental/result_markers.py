@@ -245,6 +245,37 @@ class TargetMarker(Marker):
             The combined target, or None if it is absent.
         """
 
+    def _all_present(self, field_name: str, values: list, noun: str) -> bool:
+        """
+        Check that a field holds a value in every result or in none.
+        :param noun: str
+            What the field holds, for error messages, e.g. "an image".
+        :return: bool
+            True if every value is present (or there are none), False if every value is None.
+        """
+        present = sum(value is not None for value in values)
+        if values and present == 0:
+            return False
+        if present != len(values):
+            raise ValueError(f"'{field_name}' holds {noun} in {present} of {len(values)} results; a "
+                             f"{type(self).__name__} field must hold one in all of them or in none")
+        return True
+
+    def _all_targets_present(self, field_name: str, targets: list, plural: str) -> bool:
+        """
+        Check that a target is present in every aggregate being concatenated, or in none.
+        :param plural: str
+            What the field holds, for error messages, e.g. "images".
+        :return: bool
+            True if every target is present, False if every one is absent.
+        """
+        absent = sum(target is None for target in targets)
+        if absent == len(targets):
+            return False
+        if absent:
+            raise ValueError(f"'{field_name}' holds {plural} in some aggregates and not in others")
+        return True
+
 
 @attrs.frozen(kw_only=True)
 class ImageVar(TargetMarker):
@@ -267,20 +298,13 @@ class ImageVar(TargetMarker):
                             f"{self.bundle.image_class.__name__}, got {type(value).__name__}")
 
     def collect(self, field_name: str, values: list) -> Any:
-        present = sum(value is not None for value in values)
-        if values and present == 0:
+        if not self._all_present(field_name, values, "an image"):
             return None
-        if present != len(values):
-            raise ValueError(f"'{field_name}' holds an image in {present} of {len(values)} results; an "
-                             f"ImageVar must hold one in all of them or in none")
         return self.bundle(list(values))
 
     def concat(self, field_name: str, targets: list) -> Any:
-        absent = sum(target is None for target in targets)
-        if absent == len(targets):
+        if not self._all_targets_present(field_name, targets, "images"):
             return None
-        if absent:
-            raise ValueError(f"'{field_name}' holds images in some aggregates and not in others")
         return self.bundle([image for bundle in targets for image in bundle])
 
 
