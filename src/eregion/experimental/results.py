@@ -4,16 +4,22 @@ The redesigned TaskResult: one result of a task, identified by a key.
 A `TaskResult` holds a single result, such as one row of a PTC table or one bias-subtracted
 image, rather than the whole output of a task run. Each task defines a subclass with typed fields
 and decorates it with `@task_result`; results are frozen once created. Each field has a marker
-(see result_markers) that decides how it is checked and combined. See the design notes in
-docs/design/task_result_redesign.md.
+(see result_markers) that decides how it is checked and combined. A `TaskResultCollector` gathers
+the results of a task, and freezes them into an `AggregateTaskResult` holding the combined tables.
+See the design notes in docs/design/task_result_redesign.md.
 """
+import copy
 import types
+from collections.abc import Iterable
 from typing import Annotated, Any, ClassVar, Union, dataclass_transform, get_args, get_origin, get_type_hints
 
 import attrs
+import pandas as pd
+from uncertainties import UFloat
 
 from .result_keys import is_named_tuple
 from .result_markers import MARKER_KEY, SCALAR_TYPES, Column, ColumnMarker, Marker, array_column, column
+from .result_units import quantity_type_for_hint
 
 
 def _check_key(instance: Any, attribute: attrs.Attribute, value: Any) -> None:
@@ -81,22 +87,29 @@ def task_result[T: TaskResult](cls: type[T]) -> type[T]:
 def _find_markers(cls: type[TaskResult]) -> dict[str, Marker]:
     """
     Find the marker of every field of a decorated TaskResult class, and check that no two column
-    markers write the same column.
+    markers write the same column. A `Column` gets its quantity type and uncertainty from the
+    field's annotation.
     :return: dict[str, Marker]
         Each field's marker, by field name; the key is not included.
     """
     hints = get_type_hints(cls, include_extras=True)
-    markers = {field.name: _field_marker(cls, field, hints[field.name])
-               for field in attrs.fields(cls) if field.name != "key"}
+    markers = {}
+    for field in attrs.fields(cls):
+        if field.name != "key":
+            marker = _field_marker(cls, field, hints[field.name])
+            if isinstance(marker, Column):
+                marker = _column_for_annotation(f"{cls.__name__}.{field.name}", marker, hints[field.name])
+            markers[field.name] = marker
 
     columns = {}
     for name, marker in markers.items():
         if isinstance(marker, ColumnMarker):
-            place = (marker.table(), marker.column(name))
-            if place in columns:
-                raise TypeError(f"{cls.__name__}: fields '{columns[place]}' and '{name}' both write "
-                                f"column '{place[1]}' of table '{place[0]}'")
-            columns[place] = name
+            for column_name in marker.columns(name):
+                place = (marker.table(), column_name)
+                if place in columns:
+                    raise TypeError(f"{cls.__name__}: fields '{columns[place]}' and '{name}' both write "
+                                    f"column '{place[1]}' of table '{place[0]}'")
+                columns[place] = name
     return markers
 
 
@@ -129,13 +142,207 @@ def _field_marker(cls: type[TaskResult], field: attrs.Attribute, hint: Any) -> M
                     f"an entry in {cls.__name__}.type_rules.")
 
 
-def _value_types(hint: Any) -> tuple:
+def _column_for_annotation(where: str, marker: Column, hint: Any) -> Column:
     """
-    The types a field's values may have: the annotation without Annotated, a union split into its
-    members, None left out. Anything that is not a class (e.g. list[float]) is returned as
-    `object`, so that it matches no scalar type or type rule.
+    Set a Column's quantity type and uncertainty from its field's annotation. A union must not mix
+    quantities with other values, nor values with and without an uncertainty; a quantity needs a
+    unit.
+    """
+    members = _hint_members(hint)
+    quantities = {quantity_type_for_hint(t) for t in members}
+    if len(quantities) > 1:
+        raise TypeError(f"{where} mixes quantities with other values in its annotation {hint!r}")
+    quantity = quantities.pop() if quantities else None
+    magnitudes = [quantity.magnitude_hint(t) if quantity else t for t in members]
+    uncertain = {isinstance(t, type) and issubclass(t, UFloat) for t in magnitudes}
+    if len(uncertain) > 1:
+        raise TypeError(f"{where} mixes values with and without an uncertainty in its annotation {hint!r}")
+    if quantity is not None and marker.unit is None:
+        raise TypeError(f"{where} holds quantities, so it needs a unit, e.g. column(unit=\"DN\")")
+    return attrs.evolve(marker, quantity=quantity, uncertain=bool(uncertain and uncertain.pop()))
+
+
+def _hint_members(hint: Any) -> tuple:
+    """
+    The annotations a field's values may have: the annotation without Annotated, a union split into
+    its members, None left out.
     """
     if get_origin(hint) is Annotated:
         hint = get_args(hint)[0]
     members = get_args(hint) if get_origin(hint) in (Union, types.UnionType) else (hint,)
-    return tuple(t if isinstance(t, type) else object for t in members if t is not type(None))
+    return tuple(t for t in members if t is not type(None))
+
+
+def _value_types(hint: Any) -> tuple:
+    """
+    The types a field's values may have, from `_hint_members`. A quantity annotation such as
+    ``pint.Quantity[UFloat]`` is returned as its quantity class; anything else that is not a class
+    (e.g. list[float]) is returned as `object`, so that it matches no scalar type or type rule.
+    """
+    def value_type(t: Any) -> type:
+        quantity = quantity_type_for_hint(t)
+        return t if isinstance(t, type) else quantity.cls if quantity else object
+    return tuple(value_type(t) for t in _hint_members(hint))
+
+
+@attrs.define
+class TaskResultCollector:
+    """
+    Gathers the TaskResults of one class as a task or batch produces them, in the order they
+    arrive, then freezes them into an `AggregateTaskResult`.
+
+    :param result_class: type[TaskResult]
+        The `@task_result` class of the results to collect. Every result must be of exactly this
+        class, and every key of the same NamedTuple type.
+    """
+    result_class: type[TaskResult]
+    _results: list[TaskResult] = attrs.field(factory=list, init=False)
+    _frozen: bool = attrs.field(default=False, init=False)
+
+    def __attrs_post_init__(self) -> None:
+        if not (isinstance(self.result_class, type) and issubclass(self.result_class, TaskResult)
+                and attrs.has(self.result_class)):
+            raise TypeError(f"A TaskResultCollector needs a @task_result class, got {self.result_class!r}")
+
+    def add(self, result: TaskResult) -> None:
+        """
+        Add one result.
+        :param result: TaskResult
+            The result, of class `result_class`.
+        """
+        self._check_not_frozen()
+        if type(result) is not self.result_class:
+            raise TypeError(f"This collector holds {self.result_class.__name__} results, "
+                            f"got {type(result).__name__}")
+        if self._results and type(result.key) is not type(self._results[0].key):
+            raise TypeError(f"Every key must have the same key fields: got {result.key._fields}, "
+                            f"expected {self._results[0].key._fields}")
+        self._results.append(result)
+
+    def __iadd__(self, result: TaskResult) -> "TaskResultCollector":
+        self.add(result)
+        return self
+
+    def __len__(self) -> int:
+        return len(self._results)
+
+    def freeze(self) -> "AggregateTaskResult":
+        """
+        Build the aggregate of the results collected. The collector is emptied and cannot be used
+        again, since the aggregate shares the results' arrays.
+        :return: AggregateTaskResult
+        """
+        self._check_not_frozen()
+        results, self._results, self._frozen = self._results, [], True
+        return AggregateTaskResult._from_results(self.result_class, results)
+
+    def _check_not_frozen(self) -> None:
+        if self._frozen:
+            raise RuntimeError("This TaskResultCollector was frozen and cannot be used again")
+
+
+@attrs.frozen(eq=False, repr=False)
+class AggregateTaskResult:
+    """
+    The combined results of a task, built by `TaskResultCollector.freeze`.
+
+    Each target is looked up by name, e.g. ``agg["ptc"]``. Column markers write DataFrames, indexed
+    by a MultiIndex with one level per key field, rows in the order the results were collected. A
+    DataFrame's ``attrs["units"]`` maps each column that has a unit to it.
+
+    :param result_class: type[TaskResult]
+        The class of the results.
+    :param key_type: type[tuple] | None
+        The NamedTuple type of the results' keys; None if there were no results.
+    :param frames: dict[str, pd.DataFrame]
+        The DataFrame targets, by name.
+    """
+    result_class: type[TaskResult]
+    key_type: type[tuple] | None
+    _frames: dict[str, pd.DataFrame] = attrs.field(alias="frames")
+
+    @classmethod
+    def _from_results(cls, result_class: type[TaskResult],
+                      results: list[TaskResult]) -> "AggregateTaskResult":
+        key_type = type(results[0].key) if results else None
+        if key_type is None:
+            # A MultiIndex needs a level, even when there is no key to name it after
+            index = pd.MultiIndex(levels=[[]], codes=[[]])
+        else:
+            index = pd.MultiIndex.from_tuples([r.key for r in results], names=key_type._fields)
+
+        columns: dict[str, dict[str, Any]] = {}
+        units: dict[str, dict[str, str]] = {}
+        for name, marker in result_class._markers.items():
+            if not isinstance(marker, ColumnMarker):
+                raise TypeError(f"{result_class.__name__}.{name}: {type(marker).__name__} fields "
+                                f"cannot be collected yet")
+            table = marker.table()
+            columns.setdefault(table, {}).update(marker.collect(name, [getattr(r, name) for r in results]))
+            units.setdefault(table, {}).update({c: marker.unit for c in marker.columns(name) if marker.unit})
+
+        frames = {}
+        for table, table_columns in columns.items():
+            clashes = sorted(set(table_columns) & set(key_type._fields if key_type else ()))
+            if clashes:
+                raise ValueError(f"Columns {clashes} of table '{table}' have the same names as key fields")
+            frame = pd.DataFrame(table_columns, index=index)
+            frame.attrs["units"] = units[table]
+            frames[table] = frame
+        return cls(result_class=result_class, key_type=key_type, frames=frames)
+
+    @classmethod
+    def concat(cls, aggregates: Iterable["AggregateTaskResult"]) -> "AggregateTaskResult":
+        """
+        Concatenate aggregates of the same result class, e.g. the batches of a lazy task, like
+        `pd.concat`: each target's rows in the order of the aggregates. Empty aggregates are
+        skipped.
+        :param aggregates: Iterable[AggregateTaskResult]
+            At least one aggregate; all must have the same result class and key type.
+        :return: AggregateTaskResult
+            A new aggregate; the ones given are unchanged.
+        """
+        aggregates = list(aggregates)
+        if not aggregates:
+            raise ValueError("concat needs at least one AggregateTaskResult")
+        result_class = aggregates[0].result_class
+        for agg in aggregates:
+            if agg.result_class is not result_class:
+                raise TypeError(f"Cannot concatenate {result_class.__name__} and "
+                                f"{agg.result_class.__name__} results")
+        full = [agg for agg in aggregates if agg.key_type is not None]
+        if not full:
+            return aggregates[0]
+        key_type = full[0].key_type
+        for agg in full:
+            if agg.key_type is not key_type:
+                raise TypeError(f"Every key must have the same key fields: got {agg.key_type._fields}, "
+                                f"expected {key_type._fields}")
+
+        frames = {}
+        for name, frame in full[0]._frames.items():
+            frames[name] = pd.concat([agg._frames[name] for agg in full])
+            frames[name].attrs = copy.deepcopy(frame.attrs)
+        return cls(result_class=result_class, key_type=key_type, frames=frames)
+
+    @property
+    def targets(self) -> dict[str, str]:
+        """:return: dict[str, str], each target's name and kind, e.g. {"ptc": "dataframe"}."""
+        return {name: "dataframe" for name in self._frames}
+
+    def __getitem__(self, name: str) -> pd.DataFrame:
+        try:
+            return self._frames[name]
+        except KeyError:
+            raise KeyError(f"No target '{name}'; the targets are {list(self._frames)}") from None
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._frames
+
+    def __len__(self) -> int:
+        """:return: int, the number of results."""
+        return len(next(iter(self._frames.values()), ()))
+
+    def __repr__(self) -> str:
+        return (f"AggregateTaskResult({self.result_class.__name__}, {len(self)} results, "
+                f"targets={list(self._frames)})")
