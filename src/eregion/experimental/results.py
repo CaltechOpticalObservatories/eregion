@@ -19,7 +19,8 @@ import pandas as pd
 from uncertainties import UFloat
 
 from .result_keys import is_named_tuple, make_key
-from .result_markers import MARKER_KEY, SCALAR_TYPES, Column, ColumnMarker, Marker, array_column, column
+from .result_markers import (MARKER_KEY, SCALAR_TYPES, Column, ColumnMarker, Marker, TargetMarker,
+                             array_column, column, image_var)
 from .result_units import quantity_type_for_hint
 
 
@@ -110,7 +111,7 @@ class TaskResult:
 
 
 @dataclass_transform(kw_only_default=True, frozen_default=True, eq_default=False,
-                     field_specifiers=(attrs.field, column, array_column))
+                     field_specifiers=(attrs.field, column, array_column, image_var))
 def task_result[T: TaskResult](cls: type[T]) -> type[T]:
     """
     Make a `TaskResult` subclass into a frozen attrs class with keyword-only fields, and find
@@ -130,8 +131,8 @@ def task_result[T: TaskResult](cls: type[T]) -> type[T]:
 def _find_markers(cls: type[TaskResult]) -> dict[str, Marker]:
     """
     Find the marker of every field of a decorated TaskResult class, and check that no two column
-    markers write the same column. A `Column` gets its quantity type and uncertainty from the
-    field's annotation.
+    markers write the same column, and that a target marker's target is neither a table nor written
+    by another field. A `Column` gets its quantity type and uncertainty from the field's annotation.
     :return: dict[str, Marker]
         Each field's marker, by field name; the key is not included.
     """
@@ -153,6 +154,18 @@ def _find_markers(cls: type[TaskResult]) -> dict[str, Marker]:
                     raise TypeError(f"{cls.__name__}: fields '{columns[place]}' and '{name}' both write "
                                     f"column '{place[1]}' of table '{place[0]}'")
                 columns[place] = name
+
+    tables = {table for table, _ in columns}
+    owners = {}
+    for name, marker in markers.items():
+        if isinstance(marker, TargetMarker):
+            target = marker.target_name(name)
+            if target in tables:
+                raise TypeError(f"{cls.__name__}: target '{target}' of field '{name}' is also a table")
+            if target in owners:
+                raise TypeError(f"{cls.__name__}: fields '{owners[target]}' and '{name}' both write "
+                                f"target '{target}'")
+            owners[target] = name
     return markers
 
 
@@ -289,20 +302,24 @@ class AggregateTaskResult:
     """
     The combined results of a task, built by `TaskResultCollector.freeze`.
 
-    Each target is looked up by name, e.g. ``agg["ptc"]``. Column markers write DataFrames, indexed
-    by a MultiIndex with one level per key field, rows in the order the results were collected. A
-    DataFrame's ``attrs["units"]`` maps each column that has a unit to it.
+    Each target is looked up by name, e.g. ``agg["ptc"]``, and holds one entry per result, in the
+    order of `key_index`. Column markers write DataFrames indexed by `key_index`; a DataFrame's
+    ``attrs["units"]`` maps each column that has a unit to it. Target markers write targets of
+    their own, such as an image bundle for an `ImageVar`, or None when the target is absent.
 
     :param result_class: type[TaskResult]
         The class of the results.
     :param key_type: type[tuple] | None
         The NamedTuple type of the results' keys; None if there were no results.
-    :param frames: dict[str, pd.DataFrame]
-        The DataFrame targets, by name.
+    :param key_index: pd.MultiIndex
+        The results' keys, one level per key field, in the order the results were collected.
+    :param data: dict[str, Any]
+        The targets, by name.
     """
     result_class: type[TaskResult]
     key_type: type[tuple] | None
-    _frames: dict[str, pd.DataFrame] = attrs.field(alias="frames")
+    key_index: pd.MultiIndex
+    _data: dict[str, Any] = attrs.field(alias="data")
 
     @classmethod
     def _from_results(cls, result_class: type[TaskResult],
@@ -310,35 +327,41 @@ class AggregateTaskResult:
         key_type = type(results[0].key) if results else None
         if key_type is None:
             # A MultiIndex needs a level, even when there is no key to name it after
-            index = pd.MultiIndex(levels=[[]], codes=[[]])
+            key_index = pd.MultiIndex(levels=[[]], codes=[[]])
         else:
-            index = pd.MultiIndex.from_tuples([r.key for r in results], names=key_type._fields)
+            key_index = pd.MultiIndex.from_tuples([r.key for r in results], names=key_type._fields)
 
+        data: dict[str, Any] = {}
         columns: dict[str, dict[str, Any]] = {}
         units: dict[str, dict[str, str]] = {}
         for name, marker in result_class._markers.items():
-            if not isinstance(marker, ColumnMarker):
+            values = [getattr(r, name) for r in results]
+            if isinstance(marker, ColumnMarker):
+                table = marker.table()
+                data.setdefault(table, None)
+                columns.setdefault(table, {}).update(marker.collect(name, values))
+                units.setdefault(table, {}).update(
+                    {c: marker.unit for c in marker.columns(name) if marker.unit})
+            elif isinstance(marker, TargetMarker):
+                data[marker.target_name(name)] = marker.collect(name, values)
+            else:
                 raise TypeError(f"{result_class.__name__}.{name}: {type(marker).__name__} fields "
                                 f"cannot be collected yet")
-            table = marker.table()
-            columns.setdefault(table, {}).update(marker.collect(name, [getattr(r, name) for r in results]))
-            units.setdefault(table, {}).update({c: marker.unit for c in marker.columns(name) if marker.unit})
 
-        frames = {}
         for table, table_columns in columns.items():
             clashes = sorted(set(table_columns) & set(key_type._fields if key_type else ()))
             if clashes:
                 raise ValueError(f"Columns {clashes} of table '{table}' have the same names as key fields")
-            frame = pd.DataFrame(table_columns, index=index)
+            frame = pd.DataFrame(table_columns, index=key_index)
             frame.attrs["units"] = units[table]
-            frames[table] = frame
-        return cls(result_class=result_class, key_type=key_type, frames=frames)
+            data[table] = frame
+        return cls(result_class=result_class, key_type=key_type, key_index=key_index, data=data)
 
     @classmethod
     def concat(cls, aggregates: Iterable["AggregateTaskResult"]) -> "AggregateTaskResult":
         """
         Concatenate aggregates of the same result class, e.g. the batches of a lazy task, like
-        `pd.concat`: each target's rows in the order of the aggregates. Empty aggregates are
+        `pd.concat`: each target's entries in the order of the aggregates. Empty aggregates are
         skipped.
         :param aggregates: Iterable[AggregateTaskResult]
             At least one aggregate; all must have the same result class and key type.
@@ -362,30 +385,43 @@ class AggregateTaskResult:
                 raise TypeError(f"Every key must have the same key fields: got {agg.key_type._fields}, "
                                 f"expected {key_type._fields}")
 
-        frames = {}
-        for name, frame in full[0]._frames.items():
-            frames[name] = pd.concat([agg._frames[name] for agg in full])
-            frames[name].attrs = copy.deepcopy(frame.attrs)
-        return cls(result_class=result_class, key_type=key_type, frames=frames)
+        owners = _target_owners(result_class)
+        data = {}
+        for name, target in full[0]._data.items():
+            if name in owners:
+                field_name, marker = owners[name]
+                data[name] = marker.concat(field_name, [agg._data[name] for agg in full])
+            else:
+                data[name] = pd.concat([agg._data[name] for agg in full])
+                data[name].attrs = copy.deepcopy(target.attrs)
+        key_index = full[0].key_index.append([agg.key_index for agg in full[1:]])
+        return cls(result_class=result_class, key_type=key_type, key_index=key_index, data=data)
 
     @property
     def targets(self) -> dict[str, str]:
         """:return: dict[str, str], each target's name and kind, e.g. {"ptc": "dataframe"}."""
-        return {name: "dataframe" for name in self._frames}
+        owners = _target_owners(self.result_class)
+        return {name: owners[name][1].kind if name in owners else "dataframe" for name in self._data}
 
-    def __getitem__(self, name: str) -> pd.DataFrame:
+    def __getitem__(self, name: str) -> Any:
         try:
-            return self._frames[name]
+            return self._data[name]
         except KeyError:
-            raise KeyError(f"No target '{name}'; the targets are {list(self._frames)}") from None
+            raise KeyError(f"No target '{name}'; the targets are {list(self._data)}") from None
 
     def __contains__(self, name: object) -> bool:
-        return name in self._frames
+        return name in self._data
 
     def __len__(self) -> int:
         """:return: int, the number of results."""
-        return len(next(iter(self._frames.values()), ()))
+        return len(self.key_index)
 
     def __repr__(self) -> str:
         return (f"AggregateTaskResult({self.result_class.__name__}, {len(self)} results, "
-                f"targets={list(self._frames)})")
+                f"targets={list(self._data)})")
+
+
+def _target_owners(result_class: type[TaskResult]) -> dict[str, tuple[str, TargetMarker]]:
+    """:return: dict, the field name and marker of each target marker's target, by target name."""
+    return {marker.target_name(name): (name, marker) for name, marker in result_class._markers.items()
+            if isinstance(marker, TargetMarker)}
