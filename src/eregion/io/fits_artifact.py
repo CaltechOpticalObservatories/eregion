@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import Optional, Any, Generator, Iterable, MutableMapping
+from typing import Optional, Any, Generator, MutableMapping
 from .binary_artifact import (
     BinaryArtifact,
     LazyLoadedDataContainer,
@@ -154,7 +154,7 @@ class FITSArtifact(BinaryArtifact, friendly_name="FITS"):
         **saveopts,
     ) -> None:
         # if no location, try saving it to where we got it from
-        if location is None and allow_overwrite == False:
+        if location is None and not allow_overwrite:
             raise ValueError(
                 "Either specify new location for saving file, or allow overwriting!"
             )

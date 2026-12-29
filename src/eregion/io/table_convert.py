@@ -1,5 +1,6 @@
 from __future__ import annotations
 from functools import singledispatch
+import numpy as np
 import pandas as pd
 from astropy.table import Table
 from typing import Any, Optional

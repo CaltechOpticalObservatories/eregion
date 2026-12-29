@@ -1,8 +1,8 @@
 from __future__ import annotations
 from abc import ABCMeta, abstractmethod
-from typing import Optional, Any, MutableMapping, Mapping, Generator, Type
+from typing import Optional, Any, MutableMapping, Generator, Type
 from os import PathLike
-from functools import singledispatch, wraps
+from functools import wraps
 import numpy as np
 import pint
 from astropy.table import Table
@@ -32,7 +32,7 @@ def ensure_payload(fun):
     @wraps(fun)
     def wrapper(selfarg, *args, **kwargs):
         if selfarg._payload is None:
-            raise NoPayloadError(f"No payload present, cannot pass through command")
+            raise NoPayloadError("No payload present, cannot pass through command")
         return fun(selfarg, *args, **kwargs)
 
     return wrapper
