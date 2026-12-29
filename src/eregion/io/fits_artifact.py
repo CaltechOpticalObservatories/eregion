@@ -1,6 +1,6 @@
 from __future__ import annotations
 from typing import Optional, Any, Generator, Iterable, MutableMapping
-from .binary_artifact import BinaryArtifact, LazyLoadedDataContainer, MDatDct, PathType
+from .binary_artifact import BinaryArtifact, LazyLoadedDataContainer, MDatDct, PathType, check_no_units
 import numpy as np
 from astropy.io import fits
 from astropy.table import Column, Table
@@ -194,6 +194,7 @@ class FITSArtifact(BinaryArtifact, friendly_name="FITS"):
         self._add_hdu(fits.table_to_hdu(tbl), name, mdat)
 
     def add_dense_array(self, arry: np.ndarray, name: str, mdat: Optional[MDatDct] = None) -> None:
+        check_no_units(arry, name)
         try:
             hdu = fits.ImageHDU(arry)
         except KeyError:

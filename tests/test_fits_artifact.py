@@ -1,7 +1,9 @@
 import gc
 
 import numpy as np
+import pint
 import pytest
+from astropy import units
 from astropy.io import fits
 from astropy.table import MaskedColumn, Table
 from astropy.time import Time
@@ -168,6 +170,17 @@ def test_unnamed_hdus_are_known_by_their_position(tmp_path):
 def test_array_type_fits_cannot_hold_is_an_error(dtype):
     with pytest.raises(TypeError, match="'arr': FITS cannot hold"):
         FITSArtifact.make_empty().add_dense_array(np.ones(3, dtype), "arr")
+
+
+@pytest.mark.parametrize("unit", [units.m, pint.UnitRegistry().m])
+def test_arrays_with_units_are_not_implemented(unit):
+    array = np.ones(3) * unit
+    artifact = FITSArtifact.make_empty()
+    with pytest.raises(NotImplementedError, match="'arr': storing values with units"):
+        artifact.add_data(array, "arr")
+    with pytest.raises(NotImplementedError, match="'arr': storing values with units"):
+        artifact.add_dense_array(array, "arr")
+    assert "arr" not in artifact
 
 
 def test_saving_over_another_file_leaves_the_source_alone(tmp_path):

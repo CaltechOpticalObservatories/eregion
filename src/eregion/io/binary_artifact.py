@@ -4,7 +4,9 @@ from typing import Optional, Any, MutableMapping, Mapping, Generator, Type
 from os import PathLike
 from functools import singledispatch, wraps
 import numpy as np
+import pint
 from astropy.table import Table
+from astropy.units import Quantity
 from dataclasses import dataclass
 import weakref
 
@@ -15,6 +17,13 @@ type MDatDct = dict[str, Any]
 
 class NoPayloadError(AttributeError):
     """an AttributeError, so that hasattr() and copying work on a container which is not loaded"""
+
+def check_no_units(dat, name: str) -> None:
+    """Storing values with units is not implemented yet. Raise an error for them, because numpy may otherwise drop the unit silently."""
+    #TODO: this needs to become a generic quantity once we have support for multiple unit libraries. For now it is only pint and astropy
+    if isinstance(dat, (pint.Quantity, Quantity)):
+        raise NotImplementedError(f"'{name}': storing values with units is not implemented yet. Store the plain values, and put the unit in the metadata")
+
 
 def ensure_payload(fun):
     @wraps(fun)
@@ -204,6 +213,7 @@ class BinaryArtifact(metaclass=ABCMeta):
 
     def add_data(self, dat, name: str, mdat: Optional[MDatDct] = None) -> None:
         """Add binary data to the container (arrays, tables, whatever). """
+        check_no_units(dat, name)
         match dat:
             case Table():
                 self.add_table(dat, name, mdat)
