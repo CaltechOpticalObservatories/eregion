@@ -5,6 +5,7 @@ import pint
 import pytest
 import xarray as xr
 from astropy import units
+from astropy.io import fits
 from astropy.table import Table
 
 from eregion.io.fits_artifact import FITSArtifact
@@ -164,3 +165,51 @@ def test_everything_in_one_file(tmp_path):
     xr.testing.assert_identical(read_datatree(loaded, "tree"), _datatree())
     with pytest.raises(TypeError, match="'tree' is not a dataset"):
         read_dataset(loaded, "tree")
+
+
+def test_file_is_readable_without_this_package(tmp_path):
+    path = tmp_path / "a.fits"
+    artifact = FITSArtifact.make_empty()
+    add_dataset(artifact, _dataset(), "diff")
+    artifact.save(path)
+
+    with fits.open(path) as hdul:
+        hdul.verify("exception")
+        description = json.loads(hdul["diff"].data.tobytes())["dataset"]
+        header = hdul[description["variables"]["A|1|30.0"]["item"]].header
+        assert header["VARNAME"] == "A|1|30.0"
+        assert header["DIMS"] == "y,x"
+        assert header["BUNIT"] == "e-"
+        assert header["key.det_id"] == "A"
+        assert str(header.cards["key.output"]).startswith("HIERARCH key.output = 1 ")
+        # attributes that a FITS header cannot hold are only in the JSON
+        assert header["NAXIS"] == 2
+        assert "missing" not in header and "note" not in header
+        assert " ".join(header["COMMENT"]).count("Do not edit this header by hand") == 1
+        text_header = hdul[description["variables"]["y"]["item"]].header
+        assert text_header["VARNAME"] == "y"
+        assert "UTF-8 JSON" in " ".join(hdul["diff"].header["COMMENT"])
+
+
+def test_headers_say_where_a_variable_is_in_a_datatree(tmp_path):
+    path = tmp_path / "a.fits"
+    artifact = FITSArtifact.make_empty()
+    add_datatree(artifact, _datatree(), "tree")
+    artifact.save(path)
+    with fits.open(path) as hdul:
+        places = [(h.header["NODE"], h.header["VARNAME"]) for h in hdul[2:]]
+    nodes = [(f"/A/{i}", var) for i in range(3) for var in ("w", "b")]
+    assert sorted(places) == sorted([("/", "x"), *nodes])
+
+
+def test_loading_ignores_the_readable_metadata(tmp_path):
+    path = tmp_path / "a.fits"
+    artifact = FITSArtifact.make_empty()
+    add_dataset(artifact, _dataset(), "diff")
+    artifact.save(path)
+    with fits.open(path, mode="update") as hdul:
+        hdul["diff/1"].header["VARNAME"] = "edited"
+        hdul["diff/1"].header["key.output"] = 99
+    xr.testing.assert_identical(
+        read_dataset(FITSArtifact.load(path), "diff"), _dataset()
+    )

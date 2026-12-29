@@ -174,7 +174,8 @@ class FITSArtifact(BinaryArtifact, friendly_name="FITS"):
         except OSError as err:
             return None
 
-    def add_table(self, tbl: Table, name: str, mdat: Optional[MDatDct] = None) -> None:
+    def add_table(self, tbl: Table, name: str, mdat: Optional[MDatDct] = None,
+                  readable: Optional[MDatDct] = None, note: Optional[str] = None) -> None:
         tbl = tbl.copy(copy_data=False)
         for colname in tbl.colnames:
             if isinstance(tbl[colname], Column) and tbl[colname].dtype.kind == "M":
@@ -191,9 +192,10 @@ class FITSArtifact(BinaryArtifact, friendly_name="FITS"):
                 warnings.warn(f"'{name}': FITS does not keep the spaces at the end of text in column '{col.name}'", stacklevel=2)
         mdat = {**tbl.meta, **(mdat or {})}
         tbl.meta.clear()
-        self._add_hdu(fits.table_to_hdu(tbl), name, mdat)
+        self._add_hdu(fits.table_to_hdu(tbl), name, mdat, readable, note)
 
-    def add_dense_array(self, arry: np.ndarray, name: str, mdat: Optional[MDatDct] = None) -> None:
+    def add_dense_array(self, arry: np.ndarray, name: str, mdat: Optional[MDatDct] = None,
+                        readable: Optional[MDatDct] = None, note: Optional[str] = None) -> None:
         check_no_units(arry, name)
         if isinstance(arry, np.ma.MaskedArray):
             raise TypeError(f"'{name}' is a masked array, so needs add_masked_array")
@@ -201,14 +203,20 @@ class FITSArtifact(BinaryArtifact, friendly_name="FITS"):
             hdu = fits.ImageHDU(arry)
         except KeyError:
             raise TypeError(f"'{name}': FITS cannot hold an array of type {arry.dtype}") from None
-        self._add_hdu(hdu, name, mdat)
+        self._add_hdu(hdu, name, mdat, readable, note)
 
-    def _add_hdu(self, hdu: _BaseHDU, name: str, mdat: Optional[MDatDct]) -> None:
+    def _add_hdu(self, hdu: _BaseHDU, name: str, mdat: Optional[MDatDct],
+                 readable: Optional[MDatDct] = None, note: Optional[str] = None) -> None:
         if name in self:
             raise ValueError(f"there is already an item called '{name}' (FITS names ignore case)")
         hdu.name = name
+        for key, val in (readable or {}).items():
+            try:
+                _add_user_metadata(hdu.header, {key: val})
+            except ValueError:
+                pass
         _add_user_metadata(hdu.header, mdat or {})
-        for line in textwrap.wrap(_DO_NOT_EDIT, 72):
+        for line in textwrap.wrap(note or _DO_NOT_EDIT, 72):
             hdu.header.add_comment(line)
         self._hdul.append(hdu)
 

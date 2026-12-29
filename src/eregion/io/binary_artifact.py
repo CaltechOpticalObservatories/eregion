@@ -215,12 +215,19 @@ class BinaryArtifact(metaclass=ABCMeta):
         """save in-memory Binary artifact to a location"""
 
     @abstractmethod
-    def add_table(self, tbl: Table, name: str, mdat: Optional[MDatDct] = None) -> None:
-        """Add a table to this binary artifact. It must be first converted to an astropy.Table object"""
+    def add_table(self, tbl: Table, name: str, mdat: Optional[MDatDct] = None,
+                  readable: Optional[MDatDct] = None, note: Optional[str] = None) -> None:
+        """Add a table to this binary artifact. It must be first converted to an astropy.Table object
+
+        readable and note are for people who open the file with other tools. readable is further metadata, of which
+        any that the format cannot hold is left out instead of being an error. note is text to replace the format's
+        own advice on editing the metadata, if it has any"""
 
     @abstractmethod
-    def add_dense_array(self, arry: np.ndarray, name: str, mdat: Optional[MDatDct] = None) -> None:
-        """Add a dense array to this binary artifact. It must first be converted to a numpy NDArray"""
+    def add_dense_array(self, arry: np.ndarray, name: str, mdat: Optional[MDatDct] = None,
+                        readable: Optional[MDatDct] = None, note: Optional[str] = None) -> None:
+        """Add a dense array to this binary artifact. It must first be converted to a numpy NDArray. readable and note
+        are as for add_table"""
 
     def add_masked_array(self, arry: np.ma.MaskedArray, name: str, mdat: Optional[MDatDct] = None) -> None:
         """Add a masked array, as two dense arrays: the values (including any under the mask), and the mask, called name/mask"""
