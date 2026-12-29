@@ -195,6 +195,8 @@ class FITSArtifact(BinaryArtifact, friendly_name="FITS"):
 
     def add_dense_array(self, arry: np.ndarray, name: str, mdat: Optional[MDatDct] = None) -> None:
         check_no_units(arry, name)
+        if isinstance(arry, np.ma.MaskedArray):
+            raise TypeError(f"'{name}' is a masked array, so needs add_masked_array")
         try:
             hdu = fits.ImageHDU(arry)
         except KeyError:

@@ -8,6 +8,7 @@ import pint
 from astropy.table import Table
 from astropy.units import Quantity
 from dataclasses import dataclass
+import warnings
 import weakref
 
 
@@ -90,6 +91,16 @@ class LazyLoadedDataContainer[UnderlyingT](metaclass=ABCMeta):
     @abstractmethod
     def as_table(self) -> Table:
         """get the data as an astropy Table, whatever the file format. Raises TypeError if this is an array"""
+
+    def as_masked_array(self) -> np.ma.MaskedArray:
+        """get the data as a masked array. If no mask was stored with it, warns and masks nothing. The mask is a separate item, so the parent artifact is needed"""
+        mask_name = f"{self.name}/mask"
+        if self.parent is None:
+            raise TypeError(f"cannot get the mask of '{self.name}', because its artifact is no longer loaded")
+        if mask_name not in self.parent:
+            warnings.warn(f"'{self.name}' was not stored with a mask, so nothing is masked", stacklevel=2)
+            return np.ma.MaskedArray(self.as_array(), mask=False)
+        return np.ma.MaskedArray(self.as_array(), mask=self.parent[mask_name].as_array().astype(bool))
 
     #basic wrapping of attributes on the payload for convenience
     #this may turn out to not be enough, in which case we will eventually want to use
@@ -211,12 +222,23 @@ class BinaryArtifact(metaclass=ABCMeta):
     def add_dense_array(self, arry: np.ndarray, name: str, mdat: Optional[MDatDct] = None) -> None:
         """Add a dense array to this binary artifact. It must first be converted to a numpy NDArray"""
 
+    def add_masked_array(self, arry: np.ma.MaskedArray, name: str, mdat: Optional[MDatDct] = None) -> None:
+        """Add a masked array, as two dense arrays: the values (including any under the mask), and the mask, called name/mask"""
+        mask_name = f"{name}/mask"
+        if mask_name in self:
+            raise ValueError(f"there is already an item called '{mask_name}'")
+        self.add_dense_array(arry.data, name, mdat)
+        #not every format has a boolean array type
+        self.add_dense_array(np.ma.getmaskarray(arry).astype(np.uint8), mask_name)
+
     def add_data(self, dat, name: str, mdat: Optional[MDatDct] = None) -> None:
         """Add binary data to the container (arrays, tables, whatever). """
         check_no_units(dat, name)
         match dat:
             case Table():
                 self.add_table(dat, name, mdat)
+            case np.ma.MaskedArray():
+                self.add_masked_array(dat, name, mdat)
             case np.ndarray():
                 self.add_dense_array(dat, name, mdat)
             case _:

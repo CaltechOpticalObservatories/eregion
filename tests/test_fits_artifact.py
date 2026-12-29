@@ -183,6 +183,54 @@ def test_arrays_with_units_are_not_implemented(unit):
     assert "arr" not in artifact
 
 
+@pytest.mark.parametrize("dtype", ["f4", "i2", "u2"])
+@pytest.mark.parametrize("mask", [[[0, 1, 0], [1, 0, 0]], np.ma.nomask])
+def test_masked_arrays_round_trip(tmp_path, dtype, mask):
+    values = np.arange(6, dtype=dtype).reshape(2, 3)
+    array = np.ma.MaskedArray(values, mask=mask)
+    artifact = FITSArtifact.make_empty()
+    artifact.add_data(array, "arr", {"GAIN": 1.5})
+
+    item = _save_and_load(artifact, tmp_path / "a.fits")["arr"]
+    loaded = item.as_masked_array()
+    np.testing.assert_array_equal(loaded.mask, np.ma.getmaskarray(array))
+    np.testing.assert_array_equal(loaded.data, values)
+    assert loaded.dtype.newbyteorder("=") == array.dtype
+    np.testing.assert_array_equal(item.as_array(), values)
+    assert item.metadata["GAIN"] == 1.5
+
+
+def test_reading_a_plain_array_as_masked_warns_and_masks_nothing():
+    artifact = FITSArtifact.make_empty()
+    artifact.add_dense_array(np.ones(3), "plain")
+    with pytest.warns(UserWarning, match="'PLAIN' was not stored with a mask"):
+        loaded = artifact["plain"].as_masked_array()
+    np.testing.assert_array_equal(loaded.data, np.ones(3))
+    np.testing.assert_array_equal(loaded.mask, [False] * 3)
+
+
+def test_reading_a_mask_which_cannot_be_reached_is_an_error():
+    artifact = FITSArtifact.make_empty()
+    artifact.add_masked_array(np.ma.MaskedArray([1, 2], mask=[0, 1]), "arr")
+    item = artifact["arr"]
+    item.detach()
+    del artifact
+    gc.collect()
+    with pytest.raises(TypeError, match="no longer loaded"):
+        item.as_masked_array()
+
+
+def test_masked_arrays_are_never_stored_without_their_mask():
+    array = np.ma.MaskedArray([1, 2], mask=[0, 1])
+    artifact = FITSArtifact.make_empty()
+    with pytest.raises(TypeError, match="needs add_masked_array"):
+        artifact.add_dense_array(array, "arr")
+    artifact.add_dense_array(np.ones(2), "arr/mask")
+    with pytest.raises(ValueError, match="already an item called 'arr/mask'"):
+        artifact.add_masked_array(array, "arr")
+    assert "arr" not in artifact
+
+
 def test_saving_over_another_file_leaves_the_source_alone(tmp_path):
     source, other = tmp_path / "a.fits", tmp_path / "b.fits"
     artifact = FITSArtifact.make_empty()
