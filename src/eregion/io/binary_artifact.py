@@ -28,7 +28,7 @@ def ensure_payload(fun):
 class LazyLoadedDataContainer[UnderlyingT](metaclass=ABCMeta):
     """base class for individual lazily loaded data items (individual arrays or tables)"""
     _parent_artifact: BinaryArtifact | weakref.ref[BinaryArtifact]
-    name: str
+    name: str | int #an item which has no name in the file is known by its position instead
     _payload: Optional[UnderlyingT] = None
 
     @abstractmethod
@@ -247,14 +247,16 @@ class BinaryArtifact(metaclass=ABCMeta):
         """whether there is an array or table with this name"""
 
     @abstractmethod
-    def __iter__(self) -> Generator[tuple[str, LazyLoadedDataContainer]]:
+    def __iter__(self) -> Generator[tuple[str | int, LazyLoadedDataContainer]]:
         """iterate over all binary data items in the artifact"""
         pass
 
-    def tables(self) -> Generator[tuple[str, LazyLoadedDataContainer]]:
+    @abstractmethod
+    def tables(self) -> Generator[tuple[str | int, LazyLoadedDataContainer]]:
         """iterate over binary tables in the artifact"""
 
-    def dense_arrays(self) -> Generator[tuple[str, LazyLoadedDataContainer]]:
+    @abstractmethod
+    def dense_arrays(self) -> Generator[tuple[str | int, LazyLoadedDataContainer]]:
         """iterate over dense arrays in the artifact"""
 
 
