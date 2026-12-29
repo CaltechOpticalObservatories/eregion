@@ -160,7 +160,7 @@ class BinaryArtifact(metaclass=ABCMeta):
 
     @classmethod
     @abstractmethod
-    def load(cls, location: PathType, readonly: bool=False, lazy_load: bool=True, **kwargs) -> BinaryArtifact:
+    def load(cls, location: PathType, readonly: bool=True, lazy_load: bool=True, **kwargs) -> BinaryArtifact:
         """load a Binary artifact of this type from disk, or remote storage."""
 
     @classmethod
