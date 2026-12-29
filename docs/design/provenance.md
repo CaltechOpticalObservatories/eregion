@@ -4,8 +4,9 @@ orphan: true
 
 # Recording which software wrote a file
 
-Status: notes only, nothing is implemented. This is the plan for the PR after the binary
-container one (branch `binary_file_container`), on which this branch is stacked.
+Status: `eregion/io/provenance.py` is implemented. It is called by hand from a run script for
+now; eregion does not call it by itself. This branch is stacked on the binary container
+one (`binary_file_container`).
 
 ## 1. Aim
 
@@ -36,33 +37,49 @@ What a file holds:
 | Where | What |
 |---|---|
 | File-level metadata (FITS primary header) | software name, version, commit, whether there were uncommitted changes, time written |
-| Item `provenance` | the same and the output of `git status --short`, as UTF-8 JSON |
-| Item `provenance/diff` | the output of `git diff HEAD`, as bytes; only if there is one |
+| Item `provenance/1` | the same, the output of `git status --porcelain`, the python version, the operating system and the versions of all installed packages (and where they came from, if not from an index such as PyPI), as UTF-8 JSON |
+| Item `provenance/1/diff` | the output of `git diff HEAD`, as bytes; only if there is one |
+
+When a file is loaded, added to and saved again, the next record is `provenance/2`, and so on. The
+file-level metadata describes the latest. Replacing the record would lose who wrote the original
+data.
 
 Code, in two parts, because the container package must not depend on the rest of eregion:
 
 1. `eregion/io/provenance.py`, usable by any project:
-   - `git_state(path)` returns the commit, status and diff of the repository holding `path`, or
-     `None` if there is none or git is not available.
-   - `add_provenance(artifact, software, version, git)` writes the table above.
-2. In eregion itself, a few lines that call `git_state` once for the `eregion` package, and pass
-   the result to `add_provenance` when results are saved.
+   - `git_state(directory)` returns the commit, status and diff of the repository holding
+     `directory`, or `None` if git does not track anything in it or is not available. A package in a
+     virtual environment is often inside another project's repository, which must not be recorded.
+   - `software_state(name)` returns the name, version and git state of a python package, and
+     the environment it runs in.
+   - `add_provenance(artifact, software)` writes the table above from that.
+2. In eregion itself, nothing for now. A run script calls these by hand:
+
+   ```python
+   software = software_state("eregion")  # at the start of the script
+   ...
+   add_provenance(artifact, software)
+   artifact.save(path)
+   ```
+
+   Other software is recorded in the same way, with one more call of each. For loose scripts, use
+   `software_state("my analysis", directory=Path(__file__).parent)`.
 
 Commits:
 
 1. Add `git_state`, tested on a temporary repository: clean, changed, with an untracked file, and
    not a repository.
-2. Add `add_provenance`, with a test that applying the stored diff to the stored commit gives back
+2. Add `software_state`.
+3. Add `add_provenance`, with a test that applying the stored diff to the stored commit gives back
    the changed file.
-3. Record eregion's own state. Nothing in eregion saves through the container yet, so this waits
-   for, or comes with, the code that does.
+
+Later, eregion could record its own state whenever it saves results. Nothing in eregion saves
+through the container yet, so that waits for, or comes with, the code that does.
 
 ## 4. Open questions
 
-- Is git asked when eregion is imported, or when a flow starts? Import is closest to the code that
-  runs, but adds the call to every import, including `eregion --help`.
-- What happens when a file is loaded, added to and saved again: is the first record replaced, or is
-  a second one added? Replacing is simpler but loses who wrote the original data.
-- Are the versions of numpy, astropy and so on worth recording too?
-- Scripts and flow configs outside the eregion repository are not covered. `TaskResult.params`
+- If eregion does this by itself, is git asked when eregion is imported, or when a flow starts?
+  Import is closest to the code that runs, but adds the call to every import, including
+  `eregion --help`.
+- Flow configs are not covered, unless they are in one of the repositories recorded. `TaskResult.params`
   records task parameters already; is that enough?
