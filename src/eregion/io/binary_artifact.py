@@ -3,6 +3,7 @@ from abc import ABCMeta, abstractmethod
 from typing import Optional, Any, MutableMapping, Mapping, Generator, Type
 from os import PathLike
 from functools import singledispatch, wraps
+import numpy as np
 from astropy.table import Table
 from dataclasses import dataclass
 import weakref
@@ -72,6 +73,14 @@ class LazyLoadedDataContainer[UnderlyingT](metaclass=ABCMeta):
     def metadata(self) -> MutableMapping[str, Any]:
         """return the (native, underlying type) metadata mapping for this item. Should not be recursively loaded for children,
            should also be implemented so as not to load the payload if it is not already loaded"""
+
+    @abstractmethod
+    def as_array(self) -> np.ndarray:
+        """get the data as a numpy array, whatever the file format. Raises TypeError if this is a table"""
+
+    @abstractmethod
+    def as_table(self) -> Table:
+        """get the data as an astropy Table, whatever the file format. Raises TypeError if this is an array"""
 
     #basic wrapping of attributes on the payload for convenience
     #this may turn out to not be enough, in which case we will eventually want to use
@@ -185,15 +194,23 @@ class BinaryArtifact(metaclass=ABCMeta):
     def save(self, location: Optional[PathType] = None, allow_overwrite: bool=False, **saveopts) -> None:
         """save in-memory Binary artifact to a location"""
 
-    def add_table(self, tbl: astropy.table, name: str, mdat: MDatDct) -> None:
+    @abstractmethod
+    def add_table(self, tbl: Table, name: str, mdat: Optional[MDatDct] = None) -> None:
         """Add a table to this binary artifact. It must be first converted to an astropy.Table object"""
 
-    def add_dense_array(self, arry: np.ndarray, name: str, mdat: MdatDct) -> None:
+    @abstractmethod
+    def add_dense_array(self, arry: np.ndarray, name: str, mdat: Optional[MDatDct] = None) -> None:
         """Add a dense array to this binary artifact. It must first be converted to a numpy NDArray"""
 
-    @abstractmethod
-    def add_data(self, dat, name: str, mdat: MdatDct) -> None:
+    def add_data(self, dat, name: str, mdat: Optional[MDatDct] = None) -> None:
         """Add binary data to the container (arrays, tables, whatever). """
+        match dat:
+            case Table():
+                self.add_table(dat, name, mdat)
+            case np.ndarray():
+                self.add_dense_array(dat, name, mdat)
+            case _:
+                raise TypeError(f"'{name}': cannot store a {type(dat).__name__}")
 
     @property
     def toplevel_metadata(self) -> MutableMapping[str, Any]:
@@ -226,7 +243,11 @@ class BinaryArtifact(metaclass=ABCMeta):
         pass
 
     @abstractmethod
-    def __iter__(self) -> tuple[str, LazyLoadedDataContainer]:
+    def __contains__(self, name: str) -> bool:
+        """whether there is an array or table with this name"""
+
+    @abstractmethod
+    def __iter__(self) -> Generator[tuple[str, LazyLoadedDataContainer]]:
         """iterate over all binary data items in the artifact"""
         pass
 

@@ -23,6 +23,13 @@ class TableItem(LazyLoadedDataContainer[Table]):
     def metadata(self):
         return {}
 
+    def as_array(self):
+        #Needs implementation because it's abstract
+        raise TypeError("not an array")
+
+    def as_table(self):
+        return self.payload
+
 
 def _make_test_table():
     table = Table({"x": [1, 2, 3]})
@@ -81,3 +88,9 @@ def test_passing_access_through_needs_a_loaded_payload():
         len(item)
     assert not hasattr(item, "colnames")
     assert copy.copy(item).name == "a"
+
+
+def test_as_table_loads_the_payload():
+    item = TableItem(None, "a")
+    assert list(item.as_table()["x"]) == [1, 2, 3]
+    assert item.is_loaded
