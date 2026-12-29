@@ -12,15 +12,15 @@ type PathType = str | bytes | PathLike
 type MDatDct = dict[str, Any]
 
 
-class NoPayloadError(Exception):
-    pass
+class NoPayloadError(AttributeError):
+    """an AttributeError, so that hasattr() and copying work on a container which is not loaded"""
 
 def ensure_payload(fun):
     @wraps(fun)
     def wrapper(selfarg, *args, **kwargs):
         if selfarg._payload is None:
             raise NoPayloadError(f"No payload present, cannot pass through command")
-        return run(selfarg, *args, **kwargs)
+        return fun(selfarg, *args, **kwargs)
     return wrapper
 
 @dataclass
@@ -37,7 +37,8 @@ class LazyLoadedDataContainer[UnderlyingT](metaclass=ABCMeta):
     def detach(self) -> None:
         """load the payload from disk and remove strong references to the parent artifact. Effectively this makes the Data Container outlive the opened file it came from. Note for some implementations this may result in a deep copy of the actual data happening"""
         self.load()
-        self._parent_artifact = weakref.ref(self._parent_artifact)
+        if not isinstance(self._parent_artifact, weakref.ref):
+            self._parent_artifact = weakref.ref(self._parent_artifact)
         self._payload_detach()
 
     def _payload_detach(self) -> None:
@@ -46,7 +47,7 @@ class LazyLoadedDataContainer[UnderlyingT](metaclass=ABCMeta):
     @property
     def payload(self) -> UnderlyingT:
         """get the data payload (in native, underlying type, e.g. FITS HDU or HDF5 Dataset. If it it not already loaded, this will cause it to load from disk"""
-        if not self.is_loaded():
+        if not self.is_loaded:
             self.load()
         return self._payload
 
@@ -80,11 +81,22 @@ class LazyLoadedDataContainer[UnderlyingT](metaclass=ABCMeta):
         """pass through attribute access directly to the payload object, for convenience"""
         return getattr(self._payload, name)
 
-    @ensure_payload
     def __setattr__(self, name, val):
         """pass through attribute setting directly to the payload object, for conveience"""
-        if hasattr(self._payload, name):
-            setattr(self._payload, name, val)
+        #the container's own fields are never passed through, and must be settable before there is a payload
+        if name not in self.__dataclass_fields__:
+            if self._payload is None:
+                raise NoPayloadError("No payload present, cannot pass through attribute")
+            if hasattr(self._payload, name):
+                setattr(self._payload, name, val)
+                return
+            else:
+                #if an attribute doesn't already exist, don't create it.
+                #It's likely a typo or similar. Also, extra attributes on e.g. astropy FITS HDUs
+                #do not get saved, it's very unlikely the user intended that behaviour.
+                #If you really _do_ want to make a new attribute on the payload, you can still do it directly
+                #e.g. with item.payload.new_attr=  "some_silly_thing"
+                raise AttributeError(f"payload has no attribute named {name}, cannot pass through")
         super().__setattr__(name, val)
 
     @ensure_payload
