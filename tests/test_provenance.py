@@ -6,9 +6,16 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from astropy.io import fits
 
 import eregion
-from eregion.io.provenance import git_state, software_state
+from eregion.io.fits_artifact import FITSArtifact
+from eregion.io.provenance import (
+    SoftwareState,
+    add_provenance,
+    git_state,
+    software_state,
+)
 
 
 def _git(repo, *args, **kwargs):
@@ -104,3 +111,56 @@ def test_environment_has_the_source_of_a_package_installed_from_git(
     assert environment["packages"]["mypackage"] == "1.0"
     assert environment["direct_urls"]["mypackage"] == source
     assert "numpy" not in environment["direct_urls"]
+
+
+def _read_record(artifact, name):
+    return json.loads(artifact[name].as_array().tobytes())
+
+
+def test_record_is_enough_to_get_the_code_back(repo, tmp_path):
+    (repo / "code.py").write_text("x = 2\n")
+    environment = software_state("eregion").environment
+    artifact = FITSArtifact.make_empty()
+    add_provenance(
+        artifact, SoftwareState("mycode", "1.0", git_state(repo), environment)
+    )
+    artifact.save(tmp_path / "a.fits")
+
+    loaded = FITSArtifact.load(tmp_path / "a.fits")
+    record = _read_record(loaded, "provenance/1")
+    assert record["STATUS"] == " M code.py\n"
+    assert record["ENVIRONMENT"] == environment
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", str(repo), str(clone))
+    _git(clone, "checkout", record["COMMIT"])
+    _git(clone, "apply", "-", input=loaded["provenance/1/diff"].as_array().tobytes())
+    assert (clone / "code.py").read_text() == "x = 2\n"
+
+
+def test_record_is_readable_in_the_primary_header(repo, tmp_path):
+    artifact = FITSArtifact.make_empty()
+    state = git_state(repo)
+    add_provenance(artifact, SoftwareState("mycode", "1.0", state, {}))
+    artifact.save(tmp_path / "a.fits")
+    header = fits.getheader(tmp_path / "a.fits")
+    assert header["SOFTWARE"] == "mycode"
+    assert header["SOFTVERS"] == "1.0"
+    assert header["COMMIT"] == state.commit
+    assert header["MODIFIED"] is False
+    assert "provenance/1/diff" not in artifact
+
+
+def test_earlier_records_are_kept(repo, tmp_path):
+    artifact = FITSArtifact.make_empty()
+    add_provenance(artifact, SoftwareState("first", "1.0", git_state(repo), {}))
+    artifact.save(tmp_path / "a.fits")
+
+    loaded = FITSArtifact.load(tmp_path / "a.fits")
+    add_provenance(loaded, SoftwareState("second", "2.0", None, {}))
+    loaded.save(tmp_path / "b.fits")
+
+    final = FITSArtifact.load(tmp_path / "b.fits")
+    assert _read_record(final, "provenance/1")["SOFTWARE"] == "first"
+    assert _read_record(final, "provenance/2")["SOFTWARE"] == "second"
+    assert final.toplevel_metadata["SOFTWARE"] == "second"
+    assert "COMMIT" not in final.toplevel_metadata  # the second has no git state

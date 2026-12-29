@@ -1,5 +1,5 @@
 """
-Find out which version of some software is running, including changes not yet committed to git.
+Record in a binary artifact which software wrote it, including changes not yet committed to git.
 """
 
 from __future__ import annotations
@@ -11,9 +11,24 @@ import platform
 import subprocess
 import warnings
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from importlib.metadata import distributions
+from itertools import count
 from pathlib import Path
 from typing import Any
+
+import numpy as np
+
+from .binary_artifact import BinaryArtifact
+
+_RECORD_NOTE: str = (
+    "This array is UTF-8 JSON text, recording software which wrote this file. To read it with "
+    "astropy: json.loads(hdul['{name}'].data.tobytes())"
+)
+_DIFF_NOTE: str = (
+    "This array is the text of a git diff: the changes to the software since the commit recorded "
+    "in '{name}'. To read it with astropy: hdul['{name}/diff'].data.tobytes()"
+)
 
 
 @dataclass(frozen=True)
@@ -127,3 +142,43 @@ def git_state(directory: Path | str) -> GitState | None:
             return None
     warnings.warn(f"could not get the git state of {directory}: {reason}", stacklevel=2)
     return None
+
+
+def add_provenance(artifact: BinaryArtifact, software: SoftwareState) -> None:
+    """
+    Record the software which is about to save an artifact, as given by `software_state`.
+
+    Any earlier records are kept: they are numbered from 'provenance/1', and the artifact's top
+    level metadata describes the latest.
+    """
+    git = software.git
+    now = datetime.now(timezone.utc)  # as FITS requires
+    record = {
+        "SOFTWARE": software.name,
+        "SOFTVERS": software.version,
+        "DATE": now.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    if git is not None:
+        record |= {"COMMIT": git.commit, "MODIFIED": git.status != ""}
+    for key in ("COMMIT", "MODIFIED"):  # an earlier record may have set these
+        artifact.toplevel_metadata.pop(key, None)
+    artifact.toplevel_metadata.update(record)
+
+    name = next(n for i in count(1) if (n := f"provenance/{i}") not in artifact)
+    record["ENVIRONMENT"] = software.environment
+    if git is not None:
+        record["STATUS"] = git.status
+
+    # Add software record as an encoded JSON dump (remember FITS header doesn't support UTF-8
+    # this makes it hard to read in e.g. ds9. But I consider that a reasonable price to pay
+    encoded_record: bytes = json.dumps(record).encode()
+    # dense arrays need to be numpy arrays (from the artifact writer)
+    record_array: np.ndarray = np.frombuffer(encoded_record, dtype=np.uint8)
+    artifact.add_dense_array(record_array, name=name,
+                             note=_RECORD_NOTE.format(name=name))
+
+    # Same, but for the patch from last git commit if present
+    if git is not None and git.diff:
+        diff_array: np.ndarray = np.frombuffer(git.diff, dtype=np.uint8)
+        artifact.add_dense_array(diff_array, name=f"{name}/diff",
+                                 note=_DIFF_NOTE.format(name=name))
