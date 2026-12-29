@@ -1,9 +1,14 @@
+import json
+import platform
 import subprocess
 import warnings
+from pathlib import Path
 
+import numpy as np
 import pytest
 
-from eregion.io.provenance import git_state
+import eregion
+from eregion.io.provenance import git_state, software_state
 
 
 def _git(repo, *args, **kwargs):
@@ -60,3 +65,42 @@ def test_no_state_for_a_package_installed_inside_another_repository(repo):
     package.mkdir(parents=True)
     (package / "code.py").write_text("z = 1\n")
     assert git_state(package) is None
+
+
+def test_state_of_a_package():
+    state = software_state("eregion")
+    assert state.name == "eregion"
+    assert state.version == eregion.__version__
+    assert state.git == git_state(Path(eregion.__file__).parent)
+    assert state.environment["python"] == platform.python_version()
+    assert state.environment["packages"]["numpy"] == np.__version__
+
+
+def test_state_of_scripts_which_are_not_a_package(repo):
+    state = software_state("my analysis", directory=repo)
+    assert state.name == "my analysis"
+    assert state.version == "unknown"
+    assert state.git.commit == _git(repo, "rev-parse", "HEAD").decode().strip()
+
+
+def test_warns_if_scripts_are_not_in_git(tmp_path):
+    with pytest.warns(UserWarning, match="no git commit found for 'my analysis'"):
+        assert software_state("my analysis", directory=tmp_path).git is None
+
+
+def test_environment_has_the_source_of_a_package_installed_from_git(
+    tmp_path, monkeypatch
+):
+    info = tmp_path / "mypackage-1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Name: mypackage\nVersion: 1.0\n")
+    source = {
+        "url": "https://example.com/mypackage.git",
+        "vcs_info": {"vcs": "git", "commit_id": "abc123"},
+    }
+    (info / "direct_url.json").write_text(json.dumps(source))
+    monkeypatch.syspath_prepend(tmp_path)
+    environment = software_state("eregion").environment
+    assert environment["packages"]["mypackage"] == "1.0"
+    assert environment["direct_urls"]["mypackage"] == source
+    assert "numpy" not in environment["direct_urls"]
