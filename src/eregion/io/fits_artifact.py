@@ -9,7 +9,6 @@ from astropy.io.fits.connect import is_column_keyword
 from astropy.io.fits.hdu.base import _BaseHDU
 from astropy.io.fits.verify import VerifyWarning
 import os
-import pathlib
 import re
 import tempfile
 import textwrap
@@ -149,29 +148,29 @@ class FITSArtifact(BinaryArtifact, friendly_name="FITS"):
                 self._hdul.close()
             os.replace(tmpfile, location)
 
-    def identify_from_location(cls, location: PathType) -> bool:
-        pth = pathlib.Path(location)
-        extn = pth.suffix
-        if extn == "":
-            return False
-        elif extn  in _FITS_EXTENSIONS:
+    @classmethod
+    def identify_from_location(cls, location: PathType) -> Optional[bool]:
+        if os.fsdecode(location).lower().endswith(tuple(_FITS_EXTENSIONS)):
             return True
-        return False
+        return None #a FITS file might be called anything
 
+    @classmethod
     def identify(cls, location: PathType) -> bool:
         try:
-            temphdul = fits.open(location, mode="readonly", lazy_load_hdus=True)
-            return True
+            with fits.open(location, mode="readonly", lazy_load_hdus=True):
+                return True
         except OSError as err:
+            if err.errno is not None: #from the operating system, e.g. there is no such file
+                raise
             return False
 
+    @classmethod
     def identify_and_load(cls, location: PathType, **loadkwargs) -> Optional[FITSArtifact]:
         try:
-            defaultkwargs = {"lazy_load_hdus" : True}
-            defaultkwargs |= loadkwargs
-            temphdul = fits.open(location, **defaultkwargs)
-            return temphdul
+            return cls.load(location, **loadkwargs)
         except OSError as err:
+            if err.errno is not None: #from the operating system, e.g. there is no such file
+                raise
             return None
 
     def add_table(self, tbl: Table, name: str, mdat: Optional[MDatDct] = None,

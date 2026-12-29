@@ -425,3 +425,41 @@ def test_iterating_over_tables_or_arrays(tmp_path):
     assert [name for name, _ in loaded] == ["ARR", "TBL"]
     assert [name for name, _ in loaded.dense_arrays()] == ["ARR"]
     assert [name for name, _ in loaded.tables()] == ["TBL"]
+
+
+@pytest.mark.parametrize(
+    "name", ["a.fits", "a.FITS", "a.b.fits.gz", "https://example.org/data/a.fit"]
+)
+def test_fits_names_are_identified_without_opening_them(name):
+    assert FITSArtifact.identify_from_location(name) is True
+
+
+@pytest.mark.parametrize("name", ["a.dat", "a", "a.gz", "fits"])
+def test_other_names_might_still_be_fits(name):
+    assert FITSArtifact.identify_from_location(name) is None
+
+
+@pytest.mark.parametrize("name", ["a.fits", "a.fits.gz", "a.dat"])
+def test_fits_files_are_identified_by_their_contents(tmp_path, name):
+    path = tmp_path / name
+    artifact = FITSArtifact.make_empty()
+    artifact.add_dense_array(np.ones(3), "arr")
+    artifact.save(path)
+    assert FITSArtifact.identify(path) is True
+    loaded = FITSArtifact.identify_and_load(path)
+    np.testing.assert_array_equal(loaded["arr"].as_array(), np.ones(3))
+
+
+@pytest.mark.parametrize("contents", [b"", b"not a FITS file" * 1000])
+def test_other_files_are_not_identified_as_fits(tmp_path, contents):
+    path = tmp_path / "a.fits"
+    path.write_bytes(contents)
+    assert FITSArtifact.identify(path) is False
+    assert FITSArtifact.identify_and_load(path) is None
+
+
+def test_identifying_a_missing_file_is_an_error(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        FITSArtifact.identify(tmp_path / "a.fits")
+    with pytest.raises(FileNotFoundError):
+        FITSArtifact.identify_and_load(tmp_path / "a.fits")
