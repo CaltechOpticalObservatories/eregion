@@ -29,12 +29,32 @@ def add_dataset(artifact: BinaryArtifact, dataset: xr.Dataset, name: str) -> Non
     """
     arrays: dict[str, np.ndarray | Table] = {}
     description = _describe(dataset, name, arrays)
-    _add(artifact, name, description, arrays)
+    _add(artifact, name, {"dataset": description}, arrays)
 
 
 def read_dataset(artifact: BinaryArtifact, name: str) -> xr.Dataset:
     """Read a Dataset stored by `add_dataset`."""
-    return _rebuild(artifact, _read_description(artifact, name))
+    return _rebuild(artifact, _read_description(artifact, name, "dataset"))
+
+
+def add_datatree(artifact: BinaryArtifact, tree: xr.DataTree, name: str) -> None:
+    """Add a DataTree to an artifact, treating its nodes as `add_dataset` treats a Dataset."""
+    arrays: dict[str, np.ndarray | Table] = {}
+    # coordinates inherited from outside this tree would be lost, so its top node keeps them
+    nodes = {
+        path: _describe(node.to_dataset(inherit=node is tree), name, arrays)
+        for path, node in tree.subtree_with_keys
+    }
+    _add(artifact, name, {"datatree": {"name": tree.name, "nodes": nodes}}, arrays)
+
+
+def read_datatree(artifact: BinaryArtifact, name: str) -> xr.DataTree:
+    """Read a DataTree stored by `add_datatree`."""
+    description = _read_description(artifact, name, "datatree")
+    nodes = {
+        path: _rebuild(artifact, node) for path, node in description["nodes"].items()
+    }
+    return xr.DataTree.from_dict(nodes, name=description["name"])
 
 
 def _describe(
@@ -102,13 +122,15 @@ def _add(
         artifact.add_data(values, item)
 
 
-def _read_description(artifact: BinaryArtifact, name: str) -> dict[str, Any]:
+def _read_description(artifact: BinaryArtifact, name: str, kind: str) -> dict[str, Any]:
     description = json.loads(artifact[name].as_array().tobytes())
     if description["version"] != _VERSION:
         raise ValueError(
             f"'{name}' has version {description['version']} of the layout, but only {_VERSION} is known"
         )
-    return description
+    if kind not in description:
+        raise TypeError(f"'{name}' is not a {kind}")
+    return description[kind]
 
 
 def _check_names(names: Iterable[Any]) -> None:

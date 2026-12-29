@@ -5,9 +5,15 @@ import pint
 import pytest
 import xarray as xr
 from astropy import units
+from astropy.table import Table
 
 from eregion.io.fits_artifact import FITSArtifact
-from eregion.io.xarray_convert import add_dataset, read_dataset
+from eregion.io.xarray_convert import (
+    add_dataset,
+    add_datatree,
+    read_dataset,
+    read_datatree,
+)
 
 
 def _save_and_load(artifact, path):
@@ -116,3 +122,45 @@ def test_unknown_layout_version_is_an_error():
 def test_unsupported_attribute_is_an_error():
     with pytest.raises(TypeError, match="attribute of type object"):
         add_dataset(FITSArtifact.make_empty(), xr.Dataset(attrs={"a": object()}), "d")
+
+
+def _datatree():
+    nodes = {
+        f"/A/{i}": xr.Dataset(
+            {"w": ("b", np.arange(i + 2.0))}, {"b": np.arange(i + 2)}, {"key": i}
+        )
+        for i in range(3)
+    }
+    # the other nodes inherit x, but not t
+    root = xr.Dataset(coords={"t": 3.5, "x": [10.0, 20.0]}, attrs={"run": 7})
+    return xr.DataTree.from_dict({"/": root, **nodes}, name="spectra")
+
+
+@pytest.mark.parametrize("path", ["/", "/A"])
+def test_datatree_round_trips(tmp_path, path):
+    # the second case is part of a larger tree
+    tree = _datatree()[path]
+    artifact = FITSArtifact.make_empty()
+    add_datatree(artifact, tree, "tree")
+    loaded = read_datatree(_save_and_load(artifact, tmp_path / "a.fits"), "tree")
+    xr.testing.assert_identical(loaded, tree.copy())
+    assert loaded.name == tree.name
+    assert "x" in loaded.coords
+
+
+def test_everything_in_one_file(tmp_path):
+    artifact = FITSArtifact.make_empty()
+    artifact.toplevel_metadata["RUN"] = 7
+    artifact.add_data(np.ones((2, 3)), "arr")
+    artifact.add_data(Table({"i": [1, 2]}), "tbl")
+    add_dataset(artifact, _dataset(), "diff")
+    add_datatree(artifact, _datatree(), "tree")
+
+    loaded = _save_and_load(artifact, tmp_path / "a.fits")
+    assert loaded.toplevel_metadata["RUN"] == 7
+    np.testing.assert_array_equal(loaded["arr"].as_array(), np.ones((2, 3)))
+    np.testing.assert_array_equal(loaded["tbl"].as_table()["i"], [1, 2])
+    xr.testing.assert_identical(read_dataset(loaded, "diff"), _dataset())
+    xr.testing.assert_identical(read_datatree(loaded, "tree"), _datatree())
+    with pytest.raises(TypeError, match="'tree' is not a dataset"):
+        read_dataset(loaded, "tree")
