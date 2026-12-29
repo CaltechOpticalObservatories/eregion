@@ -16,7 +16,7 @@ import warnings
 
 #astropy.fits.connect.is_fits exists, but seems very Janky IMO. Internally it just checks these extensions
 #if you pass it a location on disk
-_FITS_EXTENSIONS = [".fits", ".fits.gz", ".fit", ".fit.gz", ".fts", ".fts.gz"]
+_FITS_EXTENSIONS = [".fits", ".fits.gz", ".fits.fz", ".fit", ".fit.gz", ".fts", ".fts.gz"]
 
 _DO_NOT_EDIT = ("Do not edit this header by hand. The name, types, units and metadata of the data "
                 "are read from it when it is loaded.")

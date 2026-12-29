@@ -8,7 +8,10 @@ from astropy.io import fits
 from astropy.table import MaskedColumn, Table
 from astropy.time import Time
 
-from eregion.io.binary_artifact import get_available_artifact_plugins
+from eregion.io.binary_artifact import (
+    get_available_artifact_plugins,
+    identify_and_load_artifact,
+)
 from eregion.io.fits_artifact import FITSArtifact
 
 
@@ -428,7 +431,8 @@ def test_iterating_over_tables_or_arrays(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "name", ["a.fits", "a.FITS", "a.b.fits.gz", "https://example.org/data/a.fit"]
+    "name",
+    ["a.fits", "a.FITS", "a.b.fits.gz", "a.fits.fz", "https://example.org/data/a.fit"],
 )
 def test_fits_names_are_identified_without_opening_them(name):
     assert FITSArtifact.identify_from_location(name) is True
@@ -463,3 +467,46 @@ def test_identifying_a_missing_file_is_an_error(tmp_path):
         FITSArtifact.identify(tmp_path / "a.fits")
     with pytest.raises(FileNotFoundError):
         FITSArtifact.identify_and_load(tmp_path / "a.fits")
+
+
+def test_loading_an_artifact_of_unknown_type(tmp_path):
+    FITSArtifact.make_empty().save(tmp_path / "a.fits")
+    FITSArtifact.make_empty().save(tmp_path / "a.dat")
+    assert isinstance(identify_and_load_artifact(tmp_path / "a.fits"), FITSArtifact)
+    with pytest.raises(ValueError, match="location_only_checks=False"):
+        identify_and_load_artifact(tmp_path / "a.dat")
+    loaded = identify_and_load_artifact(tmp_path / "a.dat", location_only_checks=False)
+    assert isinstance(loaded, FITSArtifact)
+
+
+def test_load_options_are_passed_on_when_identifying(tmp_path):
+    path = tmp_path / "a.fits"
+    FITSArtifact.make_empty().save(path)
+    artifact = identify_and_load_artifact(path, readonly=False)
+    artifact.add_dense_array(np.ones(3), "arr")
+    artifact.save(allow_overwrite=True)
+    assert "arr" in FITSArtifact.load(path)
+
+
+def test_loading_a_file_of_no_known_type_is_an_error(tmp_path):
+    path = tmp_path / "a.fits"
+    path.write_text("not a FITS file")
+    with pytest.raises(ValueError, match="could not identify"):
+        identify_and_load_artifact(path, location_only_checks=False)
+
+
+@pytest.mark.parametrize("dtype", ["i2", "u2", "f4"])
+def test_compressed_fits_images_can_be_read(tmp_path, dtype):
+    path = tmp_path / "a.fits.fz"
+    array = np.arange(10000, dtype=dtype).reshape(100, 100)
+    header = fits.Header({"GAIN": 1.5})
+    # quantize_level=0 makes the compression of floats lossless
+    hdu = fits.CompImageHDU(
+        array, header, name="arr", compression_type="GZIP_1", quantize_level=0
+    )
+    fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
+
+    loaded = identify_and_load_artifact(path)
+    np.testing.assert_array_equal(loaded["arr"].as_array(), array)
+    assert loaded.full_metadata_nested == {"ARR": {"GAIN": 1.5}}
+    assert [name for name, _ in loaded.dense_arrays()] == ["ARR"]

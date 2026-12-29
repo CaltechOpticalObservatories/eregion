@@ -302,5 +302,15 @@ class BinaryArtifact(metaclass=ABCMeta):
 def get_available_artifact_plugins() -> dict[str, Type[BinaryArtifact]]:
     return BinaryArtifact._type_registry
 
-def identify_and_load_artifact(location: PathType, location_only_checks: bool=True) -> BinaryArtifact:
-    pass
+def identify_and_load_artifact(location: PathType, location_only_checks: bool=True, **loadkwargs) -> BinaryArtifact:
+    """load an artifact of whichever registered type it is. Types which recognise the location are tried first. By default those are
+    the only ones, so that nothing is opened just to find out what it is. Without location_only_checks, the types which cannot tell
+    from the location are then tried too. loadkwargs are passed on to load(), e.g. readonly=False"""
+    for wanted in [True] if location_only_checks else [True, None]:
+        for artifact_type in get_available_artifact_plugins().values():
+            if artifact_type.identify_from_location(location) is wanted:
+                artifact = artifact_type.identify_and_load(location, **loadkwargs)
+                if artifact is not None:
+                    return artifact
+    hint = " from its location (location_only_checks=False would also check the contents)" if location_only_checks else ""
+    raise ValueError(f"could not identify the type of '{location}'{hint}")
