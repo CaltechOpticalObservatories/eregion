@@ -24,7 +24,7 @@ class TableItem(LazyLoadedDataContainer[Table]):
         return {}
 
     def as_array(self):
-        #Needs implementation because it's abstract
+        # Needs implementation because it's abstract
         raise TypeError("not an array")
 
     def as_table(self):

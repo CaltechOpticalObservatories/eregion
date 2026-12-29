@@ -147,7 +147,11 @@ def _add(
         note=_DESCRIPTION_NOTE.format(name=name),
     )
     for item, (values, readable) in arrays.items():
-        add = artifact.add_table if isinstance(values, Table) else artifact.add_dense_array
+        add = (
+            artifact.add_table
+            if isinstance(values, Table)
+            else artifact.add_dense_array
+        )
         add(values, item, readable=readable, note=_ARRAY_NOTE.format(name=name))
 
 
